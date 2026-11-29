@@ -12,7 +12,10 @@ use maptile_core::{
         Inventory, MemberFailurePolicy, SourceCatalog, SourceDescriptor, TileDriver, open_blocking,
     },
     error::{MaptileError, MaptileResult},
-    service::{ReadTarget, TileLayer, TileOutcome, TileService, TileStack, ValidatedTileRequest},
+    service::{
+        ExportSession, ReadTarget, TileLayer, TileOutcome, TileService, TileStack,
+        ValidatedTileRequest,
+    },
     sources::{
         MAX_TILE_BATCH_COORDS, TileCoord, TileEncoding, TileFormat, TileInfo, TileQuery,
         TileResponse,
@@ -21,8 +24,8 @@ use maptile_core::{
 };
 use std::{
     sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::Duration,
@@ -1885,6 +1888,215 @@ async fn catalog_revocation_stops_cached_leaf_and_composite() {
         ));
     }
     assert_eq!(reads.load(Ordering::SeqCst), before);
+}
+
+fn assert_catalog_completes(stalled: &str, check: impl Future<Output = ()> + Send + 'static) {
+    let (done, completion) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(check);
+        done.send(()).unwrap();
+    });
+    match completion.recv_timeout(Duration::from_secs(5)) {
+        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => worker.join().unwrap(),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("{stalled}"),
+    }
+}
+
+#[test]
+fn catalog_revocation_allows_driver_drop_to_update_catalog() {
+    struct ReentrantDrop {
+        catalog: Weak<SourceCatalog>,
+        updated: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl TileDriver for ReentrantDrop {
+        fn descriptor(&self) -> SourceDescriptor {
+            strict_descriptor("roads", &["roads"])
+        }
+
+        async fn read(
+            &self,
+            _: TileCoord,
+            _: Option<&TileQuery<'_>>,
+        ) -> MaptileResult<Option<TileResponse>> {
+            Ok(None)
+        }
+    }
+
+    impl Drop for ReentrantDrop {
+        fn drop(&mut self) {
+            if let Some(catalog) = self.catalog.upgrade() {
+                drop(catalog.update());
+                self.updated.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    assert_catalog_completes(
+        "revoke stalled while the driver destructor updated the catalog",
+        async {
+            let catalog = Arc::new(SourceCatalog::default());
+            let updated = Arc::new(AtomicBool::new(false));
+            let mut add = catalog.update();
+            add.put(Arc::new(ReentrantDrop {
+                catalog: Arc::downgrade(&catalog),
+                updated: updated.clone(),
+            }))
+            .unwrap();
+            catalog.publish(add).unwrap();
+
+            catalog
+                .revoke(
+                    &catalog.snapshot(),
+                    "roads",
+                    Instant::now() + Duration::from_secs(3),
+                )
+                .await
+                .unwrap();
+            assert!(updated.load(Ordering::SeqCst));
+        },
+    );
+}
+
+#[test]
+fn catalog_shutdown_waits_for_retired_driver_drop() {
+    struct RetiringDriver {
+        catalog: Weak<SourceCatalog>,
+        dropping: Arc<Notify>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    #[async_trait::async_trait]
+    impl TileDriver for RetiringDriver {
+        fn descriptor(&self) -> SourceDescriptor {
+            strict_descriptor("retired", &["roads"])
+        }
+
+        async fn read(
+            &self,
+            _: TileCoord,
+            _: Option<&TileQuery<'_>>,
+        ) -> MaptileResult<Option<TileResponse>> {
+            Ok(None)
+        }
+    }
+
+    impl Drop for RetiringDriver {
+        fn drop(&mut self) {
+            if let Some(catalog) = self.catalog.upgrade() {
+                drop(catalog.update());
+                self.dropping.notify_one();
+                let _ = self
+                    .release
+                    .get_mut()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            }
+        }
+    }
+
+    assert_catalog_completes("shutdown stalled during retired driver teardown", async {
+        let catalog = Arc::new(SourceCatalog::default());
+        let dropping = Arc::new(Notify::new());
+        let (release, wait) = mpsc::sync_channel(1);
+        let mut add = catalog.update();
+        add.put(Arc::new(RetiringDriver {
+            catalog: Arc::downgrade(&catalog),
+            dropping: dropping.clone(),
+            release: Mutex::new(wait),
+        }))
+        .unwrap();
+        catalog.publish(add).unwrap();
+
+        let mut remove = catalog.update();
+        remove.remove("retired");
+        catalog.publish(remove).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), dropping.notified())
+            .await
+            .expect("retired driver destructor did not update the catalog");
+
+        let mut shutdown = Box::pin(catalog.shutdown(Instant::now() + Duration::from_secs(3)));
+        let first = futures::poll!(shutdown.as_mut());
+        release
+            .send(())
+            .expect("retired driver stopped waiting for release");
+        assert!(
+            first.is_pending(),
+            "shutdown reported {first:?} during retired driver teardown"
+        );
+        shutdown.await.unwrap();
+    });
+}
+
+#[test]
+fn catalog_shutdown_stop_can_drop_last_export_of_retired_driver() {
+    #[derive(Default)]
+    struct StopDropsExport {
+        export: Mutex<Option<ExportSession<'static>>>,
+        events: Mutex<Vec<&'static str>>,
+    }
+
+    #[async_trait::async_trait]
+    impl TileDriver for StopDropsExport {
+        fn descriptor(&self) -> SourceDescriptor {
+            strict_descriptor("roads", &["roads"])
+        }
+
+        async fn read(
+            &self,
+            _: TileCoord,
+            _: Option<&TileQuery<'_>>,
+        ) -> MaptileResult<Option<TileResponse>> {
+            Ok(None)
+        }
+
+        fn stop_admission(&self) {
+            let export = self.export.lock().unwrap().take().unwrap();
+            drop(export);
+            self.events.lock().unwrap().push("stop completed");
+        }
+
+        async fn drain(&self) -> MaptileResult<()> {
+            self.events.lock().unwrap().push("drain");
+            Ok(())
+        }
+    }
+
+    assert_catalog_completes(
+        "shutdown stalled while the stop hook dropped the last export",
+        async {
+            let service = Arc::new(CatalogService::new(TileCache::new(1, None, None).unwrap()));
+            let catalog = service.catalog();
+            let driver = Arc::new(StopDropsExport::default());
+            let mut add = catalog.update();
+            add.put(driver.clone()).unwrap();
+            catalog.publish(add).unwrap();
+            let stack = TileStack::builder(service.clone()).build();
+            let export = stack
+                .begin_export(ReadTarget::new("roads", "scope"))
+                .unwrap();
+            *driver.export.lock().unwrap() = Some(export);
+
+            let mut remove = catalog.update();
+            remove.remove("roads");
+            catalog.publish(remove).unwrap();
+            assert!(catalog.snapshot().describe("roads").is_none());
+            assert!(driver.events.lock().unwrap().is_empty());
+
+            catalog
+                .shutdown(Instant::now() + Duration::from_secs(3))
+                .await
+                .unwrap();
+            assert!(driver.export.lock().unwrap().is_none());
+            assert_eq!(*driver.events.lock().unwrap(), ["stop completed", "drain"]);
+        },
+    );
 }
 
 #[tokio::test]

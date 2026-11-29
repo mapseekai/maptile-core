@@ -52,7 +52,7 @@ pub(super) struct DriverState {
     pub(super) descriptor: SourceDescriptor,
     driver: Mutex<Option<Arc<dyn TileDriver>>>,
     health: Mutex<Health>,
-    pub(super) unconfirmed: std::sync::atomic::AtomicBool,
+    unconfirmed: std::sync::atomic::AtomicBool,
     pub(super) revoked: CancellationToken,
     in_use: Arc<RwLock<()>>,
 }
@@ -264,8 +264,24 @@ impl DriverState {
             .ok_or(MaptileError::Cancelled)
     }
 
+    pub(super) fn is_drained(&self) -> bool {
+        // Drain can hold this lock while the driver destructor updates the catalog.
+        let Ok(_shared) = self.in_use.try_read() else {
+            return false;
+        };
+        self.driver
+            .lock()
+            .expect("driver state mutex poisoned")
+            .is_none()
+            && !self.unconfirmed.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub(super) fn stop(&self) {
-        self.stop_once.call_once(|| {
+        self.stop_once.call_once_force(|once| {
+            // Revocation precedes the hook, so a failed hook still counts as an attempt.
+            if once.is_poisoned() {
+                return;
+            }
             self.revoked.cancel();
             // The driver's callback can reenter the catalog and resolve this driver.
             let driver = self.driver.lock().ok().and_then(|guard| guard.clone());
@@ -286,10 +302,13 @@ impl DriverState {
                 self.descriptor.id
             )));
         }
-        self.driver
+        let driver = self
+            .driver
             .lock()
             .expect("driver state mutex poisoned")
             .take();
+        // The driver's destructor can reenter the catalog.
+        drop(driver);
         Ok(())
     }
 }
@@ -359,7 +378,7 @@ fn start_cleanup_runtime(thread: std::thread::Builder) -> std::io::Result<tokio:
 }
 
 pub(super) struct RegisteredDriver {
-    owner: Weak<DriverInstance>,
+    pub(super) owner: Weak<DriverInstance>,
     // Shutdown can join a retirement after the last snapshot or staging update disappears.
     pub(super) state: Arc<DriverState>,
 }
@@ -406,6 +425,7 @@ mod driver_tests {
     struct DummyDriver {
         state_at_stop: OnceLock<Weak<DriverState>>,
         saw_unlocked_driver: AtomicBool,
+        panic_on_stop: bool,
     }
 
     #[async_trait]
@@ -432,6 +452,7 @@ mod driver_tests {
             Ok(None)
         }
         fn stop_admission(&self) {
+            assert!(!self.panic_on_stop, "test stop hook panic");
             if let Some(state) = self.state_at_stop.get().and_then(Weak::upgrade) {
                 self.saw_unlocked_driver
                     .store(state.driver.try_lock().is_ok(), Ordering::Relaxed);
@@ -454,6 +475,24 @@ mod driver_tests {
         instance.stop();
 
         assert!(driver.saw_unlocked_driver.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn dropping_driver_after_stop_hook_panics_does_not_panic() {
+        let driver = Arc::new(DummyDriver {
+            panic_on_stop: true,
+            ..DummyDriver::default()
+        });
+        let instance = DriverInstance::new(driver.clone(), driver.descriptor());
+        let state = instance.state.clone();
+        let stop = std::thread::spawn(move || state.stop()).join();
+        let revoked = instance.revoked.is_cancelled();
+
+        drop(instance);
+
+        let panic = stop.expect_err("the test driver stop hook should panic");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"test stop hook panic"));
+        assert!(revoked);
     }
 
     #[test]
