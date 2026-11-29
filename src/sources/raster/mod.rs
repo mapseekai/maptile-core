@@ -13,3 +13,6 @@ mod request;
 mod snapshot;
 #[cfg(feature = "stac")]
 pub mod stac;
+
+#[cfg(feature = "agtiff")]
+pub use request::configure_concurrency as configure_request_concurrency;

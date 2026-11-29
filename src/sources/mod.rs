@@ -32,6 +32,8 @@ pub use request::{
 pub use mosaic_source::{MosaicMember, MosaicSource, MosaicSourceConfig, pixel_selection_from_str};
 #[cfg(feature = "agtiff")]
 pub use raster::cog::{AsyncCogSource, AsyncCogSourceConfig, CogObjectSource};
+#[cfg(feature = "agtiff")]
+pub use raster::configure_request_concurrency;
 pub use raster::coverage as raster_coverage;
 #[cfg(feature = "raster")]
 pub use raster::dataset_cache;

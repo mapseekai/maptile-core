@@ -33,8 +33,19 @@ impl std::fmt::Display for ResamplingMethod {
     }
 }
 
+/// Error returned when parsing a [`ResamplingMethod`] from a string fails.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown resampling method {0:?}")]
+pub struct ParseResamplingMethodError(String);
+
+impl From<ParseResamplingMethodError> for crate::error::MaptileError {
+    fn from(value: ParseResamplingMethodError) -> Self {
+        Self::InvalidRequest(value.to_string())
+    }
+}
+
 impl std::str::FromStr for ResamplingMethod {
-    type Err = String;
+    type Err = ParseResamplingMethodError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
@@ -45,7 +56,7 @@ impl std::str::FromStr for ResamplingMethod {
             "lanczos" => Ok(Self::Lanczos),
             "average" => Ok(Self::Average),
             "mode" => Ok(Self::Mode),
-            _ => Err(format!("unknown resampling method: {s}")),
+            _ => Err(ParseResamplingMethodError(s.to_string())),
         }
     }
 }
@@ -95,7 +106,13 @@ mod tests {
 
     #[test]
     fn rejects_unknown_method() {
-        assert!(ResamplingMethod::from_str("triangle").is_err());
+        let err = ResamplingMethod::from_str("triangle").unwrap_err();
+        assert!(err.to_string().contains("triangle"));
+        let _: &dyn std::error::Error = &err;
+        assert!(matches!(
+            crate::error::MaptileError::from(err),
+            crate::error::MaptileError::InvalidRequest(_)
+        ));
     }
 
     #[test]

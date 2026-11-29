@@ -17,7 +17,17 @@ pub struct CatalogService {
     cache: TileCache,
 }
 
+impl std::fmt::Debug for CatalogService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogService")
+            .field("catalog", &self.catalog)
+            .field("cache", &self.cache)
+            .finish_non_exhaustive()
+    }
+}
+
 impl CatalogService {
+    #[must_use]
     pub fn new(cache: TileCache) -> Self {
         Self {
             catalog: SourceCatalog::default(),
@@ -33,6 +43,7 @@ impl CatalogService {
             flights: Default::default(),
         })
     }
+    #[must_use]
     pub fn catalog(&self) -> &SourceCatalog {
         &self.catalog
     }

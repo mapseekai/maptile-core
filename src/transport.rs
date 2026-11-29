@@ -43,19 +43,25 @@ tokio::task_local! {
 /// # Ok::<(), maptile_core::error::MaptileError>(())
 /// ```
 pub fn configure_blocking_concurrency(limit: usize) -> MaptileResult<()> {
+    configure_semaphore(&BLOCKING_SLOTS, limit, "blocking concurrency")
+}
+
+pub(crate) fn configure_semaphore(
+    slot: &OnceLock<Arc<Semaphore>>,
+    limit: usize,
+    name: &str,
+) -> MaptileResult<()> {
     if !(1..=Semaphore::MAX_PERMITS).contains(&limit) {
         return Err(MaptileError::Config(format!(
-            "blocking concurrency must be between 1 and {}",
+            "{name} must be between 1 and {}",
             Semaphore::MAX_PERMITS
         )));
     }
-    BLOCKING_SLOTS
-        .set(Arc::new(Semaphore::new(limit)))
-        .map_err(|_| {
-            MaptileError::Config(
-                "blocking concurrency is already initialized; configure it before first use".into(),
-            )
-        })
+    slot.set(Arc::new(Semaphore::new(limit))).map_err(|_| {
+        MaptileError::Config(format!(
+            "{name} is already initialized; configure it before first use"
+        ))
+    })
 }
 
 /// Decode a payload with the default output limit. Already decoded bytes

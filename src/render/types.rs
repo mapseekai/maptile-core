@@ -49,14 +49,25 @@ impl RenderFormat {
     }
 }
 
+/// Error returned when parsing a [`RenderFormat`] from a string fails.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown render format {0:?}; expected png, jpeg, or webp")]
+pub struct ParseRenderFormatError(String);
+
+impl From<ParseRenderFormatError> for crate::error::MaptileError {
+    fn from(value: ParseRenderFormatError) -> Self {
+        Self::InvalidRequest(value.to_string())
+    }
+}
+
 impl FromStr for RenderFormat {
-    type Err = ();
+    type Err = ParseRenderFormatError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_ascii_lowercase().as_str() {
             "png" => Ok(Self::Png),
             "jpg" | "jpeg" => Ok(Self::Jpeg),
             "webp" => Ok(Self::Webp),
-            _ => Err(()),
+            _ => Err(ParseRenderFormatError(s.to_string())),
         }
     }
 }
@@ -224,7 +235,13 @@ mod tests {
     fn render_format_parses_case_insensitively() {
         assert_eq!("PNG".parse::<RenderFormat>().unwrap(), RenderFormat::Png);
         assert_eq!("Jpg".parse::<RenderFormat>().unwrap(), RenderFormat::Jpeg);
-        assert!("gif".parse::<RenderFormat>().is_err());
+        let err = "gif".parse::<RenderFormat>().unwrap_err();
+        assert!(err.to_string().contains("gif"));
+        let _: &dyn std::error::Error = &err;
+        assert!(matches!(
+            crate::error::MaptileError::from(err),
+            crate::error::MaptileError::InvalidRequest(_)
+        ));
     }
 
     #[test]

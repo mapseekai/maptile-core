@@ -171,7 +171,6 @@ impl PostgresOutDbRasterSource {
     /// Render a tile by dispatching to the shared raster styling pipeline.
     ///
     /// The complete style comes from the SDK document.
-    #[allow(clippy::too_many_arguments)]
     pub async fn get_tile_with_params(
         &self,
         z: u8,
@@ -263,7 +262,6 @@ impl PostgresOutDbRasterSource {
 
     /// Render every selected GDAL dataset with the native style engine and
     /// composite the resulting images in query order.
-    #[allow(clippy::too_many_arguments)]
     async fn render_tile_blocking(
         entries: Vec<CachedDataset>,
         min_x: f64,

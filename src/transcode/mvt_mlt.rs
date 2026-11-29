@@ -143,59 +143,41 @@ fn check_mvt_geometry_commands(geom_type: Option<i32>, commands: &[u32]) -> Mapt
         }
 
         match cmd_id {
-            1 => {
-                // MoveTo
-                if kind == GeomType::Polygon && pending_ring {
-                    return Err(transcode_error("unclosed MVT polygon ring before MoveTo"));
-                }
-                let param_len = cmd_count
-                    .checked_mul(2)
-                    .ok_or_else(|| transcode_error("MVT MoveTo parameter length overflow"))?;
-                let next_idx = idx
-                    .checked_add(param_len)
-                    .filter(|&end| end <= commands.len())
-                    .ok_or_else(|| transcode_error("truncated MVT MoveTo geometry parameters"))?;
-                for pair in commands[idx..next_idx].chunks_exact(2) {
-                    cursor.x = cursor
-                        .x
-                        .checked_add(zigzag_decode(pair[0]))
-                        .ok_or_else(|| transcode_error("MVT MoveTo X coordinate overflow"))?;
-                    cursor.y = cursor
-                        .y
-                        .checked_add(zigzag_decode(pair[1]))
-                        .ok_or_else(|| transcode_error("MVT MoveTo Y coordinate overflow"))?;
-                }
-                idx = next_idx;
-                has_move = true;
-                if kind == GeomType::Polygon {
-                    pending_ring = true;
-                    polygon_ring_points = cmd_count;
-                }
-            }
-            2 => {
-                // LineTo
-                if kind == GeomType::Point || !has_move {
+            1 | 2 => {
+                let is_move = cmd_id == 1;
+                let op = if is_move { "MoveTo" } else { "LineTo" };
+                if is_move {
+                    if kind == GeomType::Polygon && pending_ring {
+                        return Err(transcode_error("unclosed MVT polygon ring before MoveTo"));
+                    }
+                } else if kind == GeomType::Point || !has_move {
                     return Err(transcode_error("unexpected MVT LineTo command"));
                 }
-                let param_len = cmd_count
-                    .checked_mul(2)
-                    .ok_or_else(|| transcode_error("MVT LineTo parameter length overflow"))?;
+                let param_len = cmd_count.checked_mul(2).ok_or_else(|| {
+                    transcode_error(format!("MVT {op} parameter length overflow"))
+                })?;
                 let next_idx = idx
                     .checked_add(param_len)
                     .filter(|&end| end <= commands.len())
-                    .ok_or_else(|| transcode_error("truncated MVT LineTo geometry parameters"))?;
-                for pair in commands[idx..next_idx].chunks_exact(2) {
-                    cursor.x = cursor
-                        .x
-                        .checked_add(zigzag_decode(pair[0]))
-                        .ok_or_else(|| transcode_error("MVT LineTo X coordinate overflow"))?;
-                    cursor.y = cursor
-                        .y
-                        .checked_add(zigzag_decode(pair[1]))
-                        .ok_or_else(|| transcode_error("MVT LineTo Y coordinate overflow"))?;
+                    .ok_or_else(|| {
+                        transcode_error(format!("truncated MVT {op} geometry parameters"))
+                    })?;
+                for &[dx, dy] in commands[idx..next_idx].as_chunks::<2>().0 {
+                    cursor.x = cursor.x.checked_add(zigzag_decode(dx)).ok_or_else(|| {
+                        transcode_error(format!("MVT {op} X coordinate overflow"))
+                    })?;
+                    cursor.y = cursor.y.checked_add(zigzag_decode(dy)).ok_or_else(|| {
+                        transcode_error(format!("MVT {op} Y coordinate overflow"))
+                    })?;
                 }
                 idx = next_idx;
-                if kind == GeomType::Polygon {
+                if is_move {
+                    has_move = true;
+                    if kind == GeomType::Polygon {
+                        pending_ring = true;
+                        polygon_ring_points = cmd_count;
+                    }
+                } else if kind == GeomType::Polygon {
                     polygon_ring_points = polygon_ring_points.saturating_add(cmd_count);
                 }
             }

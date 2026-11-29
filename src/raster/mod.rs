@@ -22,7 +22,7 @@ pub mod encode;
 #[cfg(feature = "raster")]
 pub mod image;
 
-pub use types::ResamplingMethod;
+pub use types::{ParseResamplingMethodError, ResamplingMethod};
 
 #[cfg(feature = "raster")]
 pub use image::RasterImage;

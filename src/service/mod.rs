@@ -31,6 +31,7 @@ pub struct ReadTarget<'a> {
 }
 
 impl<'a> ReadTarget<'a> {
+    #[must_use]
     pub fn new(source: &'a str, scope: &'a str) -> Self {
         Self {
             source,
@@ -40,6 +41,7 @@ impl<'a> ReadTarget<'a> {
             cancellation: None,
         }
     }
+    #[must_use]
     pub fn at(self, coord: TileCoord) -> TileRequest<'a> {
         TileRequest {
             target: self,
@@ -67,13 +69,27 @@ pub struct ValidatedTileRequest<'a> {
     entry: &'a Arc<CatalogEntry>,
 }
 
+impl std::fmt::Debug for ValidatedTileRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidatedTileRequest")
+            .field("source", &self.request.target.source)
+            .field("scope", &self.request.target.scope)
+            .field("coord", &self.request.coord)
+            .field("generation", &self.snapshot.generation())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> ValidatedTileRequest<'a> {
+    #[must_use]
     pub fn request(&self) -> &TileRequest<'a> {
         &self.request
     }
+    #[must_use]
     pub fn descriptor(&self) -> &SourceDescriptor {
         self.entry.descriptor()
     }
+    #[must_use]
     pub fn generation(&self) -> u64 {
         self.snapshot.generation()
     }
@@ -94,6 +110,15 @@ pub struct TileService<'a> {
     engine: &'a CatalogService,
     request: &'a ValidatedTileRequest<'a>,
     checked: &'a OnceLock<TileResponse>,
+}
+
+impl std::fmt::Debug for TileService<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TileService")
+            .field("layers_len", &self.layers.len())
+            .field("request", &self.request)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TileService<'_> {
@@ -123,9 +148,27 @@ pub struct TileStack {
     layers: Arc<[Arc<dyn TileLayer>]>,
 }
 
+impl std::fmt::Debug for TileStack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TileStack")
+            .field("engine", &self.engine)
+            .field("layers_len", &self.layers.len())
+            .finish_non_exhaustive()
+    }
+}
+
 pub struct TileStackBuilder {
     engine: Arc<CatalogService>,
     layers: Vec<Arc<dyn TileLayer>>,
+}
+
+impl std::fmt::Debug for TileStackBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TileStackBuilder")
+            .field("engine", &self.engine)
+            .field("layers_len", &self.layers.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TileStackBuilder {
@@ -142,6 +185,7 @@ impl TileStackBuilder {
 }
 
 impl TileStack {
+    #[must_use]
     pub fn builder(engine: Arc<CatalogService>) -> TileStackBuilder {
         TileStackBuilder {
             engine,
@@ -287,5 +331,37 @@ async fn bounded<T>(
                 Err(MaptileError::Deadline)
             } else { result }
         },
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+    use crate::{
+        cache::TileCache,
+        control::{CatalogUpdate, SourceCatalog},
+        sources::raster_coverage::CoverageResponse,
+        styles::LocalStyleStore,
+    };
+
+    fn assert_debug<T: std::fmt::Debug>() {}
+
+    #[test]
+    fn public_types_implement_debug() {
+        assert_debug::<LocalStyleStore>();
+        assert_debug::<CatalogSnapshot>();
+        assert_debug::<CatalogUpdate>();
+        assert_debug::<SourceCatalog>();
+        assert_debug::<ValidatedTileRequest<'_>>();
+        assert_debug::<TileService<'_>>();
+        assert_debug::<TileStack>();
+        assert_debug::<TileStackBuilder>();
+        assert_debug::<CatalogService>();
+        assert_debug::<CoverageResponse>();
+
+        let service = Arc::new(CatalogService::new(TileCache::new(4, None, None).unwrap()));
+        let stack = TileStack::builder(service.clone()).build();
+        assert!(format!("{service:?}").contains("CatalogService"));
+        assert!(format!("{stack:?}").contains("TileStack"));
     }
 }

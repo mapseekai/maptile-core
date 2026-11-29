@@ -94,7 +94,19 @@ pub struct CatalogSnapshot {
     bindings: HashMap<SourceId, Binding>,
 }
 
+impl std::fmt::Debug for CatalogSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogSnapshot")
+            .field("generation", &self.generation)
+            .field("sources_len", &self.sources.len())
+            .field("entries_len", &self.entries.len())
+            .field("declarations_len", &self.declarations.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl CatalogSnapshot {
+    #[must_use]
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -164,6 +176,16 @@ pub struct CatalogUpdate {
     bindings: HashMap<SourceId, Binding>,
     slots: DriverRegistry,
     builds: Arc<RwLock<CatalogBuildState>>,
+}
+
+impl std::fmt::Debug for CatalogUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogUpdate")
+            .field("base_generation", &self.base.generation)
+            .field("sources_len", &self.sources.len())
+            .field("declarations_len", &self.declarations.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl CatalogUpdate {
@@ -253,6 +275,16 @@ pub struct SourceCatalog {
     limits: CompositeLimits,
 }
 
+impl std::fmt::Debug for SourceCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let current = self.current.load();
+        f.debug_struct("SourceCatalog")
+            .field("generation", &current.generation)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for SourceCatalog {
     fn default() -> Self {
         Self::new(CompositeLimits::default())
@@ -271,9 +303,11 @@ impl SourceCatalog {
     pub(crate) fn limits(&self) -> CompositeLimits {
         self.limits
     }
+    #[must_use]
     pub fn snapshot(&self) -> Arc<CatalogSnapshot> {
         self.current.load_full()
     }
+    #[must_use]
     pub fn update(&self) -> CatalogUpdate {
         let base = self.snapshot();
         self.slots

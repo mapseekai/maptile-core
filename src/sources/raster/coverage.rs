@@ -2,9 +2,25 @@
 use crate::error::{MaptileError, MaptileResult};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Semaphore;
 
 pub const MAX_COVERAGE_PIXELS: u64 = 4_194_304;
 pub const MAX_COVERAGE_BYTES: usize = 4 * 1024 * 1024;
+pub const DEFAULT_COVERAGE_CONCURRENCY: usize = 2;
+
+static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+/// Configure the process-wide concurrency budget shared by coverage reads.
+/// Call once at startup before reading coverage; defaults to [`DEFAULT_COVERAGE_CONCURRENCY`].
+///
+/// # Errors
+///
+/// Returns [`MaptileError::Config`] for zero, values above [`Semaphore::MAX_PERMITS`],
+/// or if the budget was already configured or used.
+pub fn configure_concurrency(limit: usize) -> MaptileResult<()> {
+    crate::transport::configure_semaphore(&SLOTS, limit, "raster coverage concurrency")
+}
 
 #[derive(Clone, Debug)]
 pub struct CoverageQuery {
@@ -28,6 +44,15 @@ pub struct CoverageMetadata {
 pub struct CoverageResponse {
     pub metadata: CoverageMetadata,
     pub data: Bytes,
+}
+
+impl std::fmt::Debug for CoverageResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoverageResponse")
+            .field("metadata", &self.metadata)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
 }
 
 fn invalid(message: &str) -> MaptileError {
@@ -74,14 +99,12 @@ pub(crate) fn supports_coverage(reader: &async_geotiff::io::CogReader) -> bool {
 
 #[cfg(feature = "raster")]
 pub(crate) async fn read_coverage(
-    reader: std::sync::Arc<async_geotiff::io::CogReader>,
+    reader: Arc<async_geotiff::io::CogReader>,
     query: Option<&CoverageQuery>,
 ) -> MaptileResult<CoverageResponse> {
     use async_geotiff::{bounds::Bbox, pixel::PixelData};
-    use std::sync::{Arc, OnceLock};
-    static SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
     let permit = SLOTS
-        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(2)))
+        .get_or_init(|| Arc::new(Semaphore::new(DEFAULT_COVERAGE_CONCURRENCY)))
         .clone()
         .try_acquire_owned()
         .map_err(|_| MaptileError::CapacityExhausted)?;
@@ -386,6 +409,41 @@ mod tests {
         q.width = 256;
         q.bounds[0] = f64::NAN;
         assert!(q.validate().is_err());
+    }
+
+    #[test]
+    fn configure_concurrency_validates_bounds_and_rejects_reinitialization() {
+        for invalid in [0, Semaphore::MAX_PERMITS + 1] {
+            assert!(matches!(
+                configure_concurrency(invalid),
+                Err(MaptileError::Config(_))
+            ));
+        }
+        configure_concurrency(3).unwrap();
+        assert!(matches!(
+            configure_concurrency(4),
+            Err(MaptileError::Config(_))
+        ));
+        assert_eq!(SLOTS.get().unwrap().available_permits(), 3);
+    }
+
+    #[test]
+    fn coverage_response_debug_omits_payload_bytes() {
+        let resp = CoverageResponse {
+            metadata: CoverageMetadata {
+                crs: "EPSG:4326".into(),
+                bounds: [0.0, 0.0, 1.0, 1.0],
+                width: 2,
+                height: 2,
+                bands: 1,
+                sample_type: "UInt8".into(),
+                nodata: None,
+            },
+            data: Bytes::from_static(b"SUPER_SECRET_PIXELS"),
+        };
+        let rendered = format!("{resp:?}");
+        assert!(rendered.contains("data_len: 19"));
+        assert!(!rendered.contains("SUPER_SECRET_PIXELS"));
     }
     #[cfg(feature = "raster")]
     #[test]

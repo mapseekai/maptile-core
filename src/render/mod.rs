@@ -23,8 +23,8 @@ pub mod types;
 
 pub use static_map::{StaticTarget, StaticTargetError};
 pub use types::{
-    MAX_IMAGE_DIMENSION, MAX_SCALE, RenderCamera, RenderFormat, RenderRequest, RenderRequestError,
-    RenderedImage,
+    MAX_IMAGE_DIMENSION, MAX_SCALE, ParseRenderFormatError, RenderCamera, RenderFormat,
+    RenderRequest, RenderRequestError, RenderedImage,
 };
 
 #[cfg(feature = "render")]

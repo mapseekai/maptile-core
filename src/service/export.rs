@@ -112,6 +112,7 @@ pub struct ExportCursor {
 }
 
 impl ExportCursor {
+    #[must_use]
     pub fn position(&self) -> usize {
         self.position
     }
@@ -126,9 +127,11 @@ pub struct ExportSession<'a> {
 }
 
 impl ExportSession<'_> {
+    #[must_use]
     pub fn revision(&self) -> ContentVersion {
         self.entry.descriptor().revision
     }
+    #[must_use]
     pub fn generation(&self) -> u64 {
         self.snapshot.generation()
     }

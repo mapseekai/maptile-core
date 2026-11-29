@@ -33,6 +33,27 @@ pub fn parse_geojson(geojson_str: &str) -> (Vec<PathOverlay>, Vec<MarkerOverlay>
     (paths, markers)
 }
 
+#[derive(Clone, Copy)]
+struct FeatureStyle {
+    stroke_color: Rgba<u8>,
+    stroke_width: f32,
+    fill_color: Option<Rgba<u8>>,
+    marker_color: Rgba<u8>,
+    marker_size: f32,
+}
+
+impl Default for FeatureStyle {
+    fn default() -> Self {
+        Self {
+            stroke_color: Rgba([0, 0, 255, 255]),
+            stroke_width: 3.0,
+            fill_color: None,
+            marker_color: Rgba([255, 0, 0, 255]),
+            marker_size: 12.0,
+        }
+    }
+}
+
 fn process_geojson_value(
     value: &Value,
     paths: &mut Vec<PathOverlay>,
@@ -47,69 +68,49 @@ fn process_geojson_value(
             }
         }
         Some("Feature") => {
+            let defaults = FeatureStyle::default();
             let props = value.get("properties");
-            let stroke_color = props
-                .and_then(|p| p.get("stroke"))
-                .and_then(Value::as_str)
-                .and_then(parse_hex_color)
-                .unwrap_or(Rgba([0, 0, 255, 255]));
-            let stroke_width = props
-                .and_then(|p| p.get("stroke-width"))
-                .and_then(Value::as_f64)
-                .unwrap_or(3.0) as f32;
-            let fill_color = props
-                .and_then(|p| p.get("fill"))
-                .and_then(Value::as_str)
-                .and_then(parse_hex_color);
-            let marker_color = props
-                .and_then(|p| p.get("marker-color"))
-                .and_then(Value::as_str)
-                .and_then(parse_hex_color)
-                .unwrap_or(Rgba([255, 0, 0, 255]));
-            let marker_size = props
-                .and_then(|p| p.get("marker-size"))
-                .map(parse_marker_size)
-                .unwrap_or(12.0);
+            let style = FeatureStyle {
+                stroke_color: props
+                    .and_then(|p| p.get("stroke"))
+                    .and_then(Value::as_str)
+                    .and_then(parse_hex_color)
+                    .unwrap_or(defaults.stroke_color),
+                stroke_width: props
+                    .and_then(|p| p.get("stroke-width"))
+                    .and_then(Value::as_f64)
+                    .map_or(defaults.stroke_width, |w| w as f32),
+                fill_color: props
+                    .and_then(|p| p.get("fill"))
+                    .and_then(Value::as_str)
+                    .and_then(parse_hex_color),
+                marker_color: props
+                    .and_then(|p| p.get("marker-color"))
+                    .and_then(Value::as_str)
+                    .and_then(parse_hex_color)
+                    .unwrap_or(defaults.marker_color),
+                marker_size: props
+                    .and_then(|p| p.get("marker-size"))
+                    .map(parse_marker_size)
+                    .unwrap_or(defaults.marker_size),
+            };
 
             if let Some(geom) = value.get("geometry") {
-                process_geometry(
-                    geom,
-                    stroke_color,
-                    stroke_width,
-                    fill_color,
-                    marker_color,
-                    marker_size,
-                    paths,
-                    markers,
-                );
+                process_geometry(geom, style, paths, markers);
             }
         }
         Some(
             "Point" | "MultiPoint" | "LineString" | "MultiLineString" | "Polygon" | "MultiPolygon",
         ) => {
-            process_geometry(
-                value,
-                Rgba([0, 0, 255, 255]),
-                3.0,
-                None,
-                Rgba([255, 0, 0, 255]),
-                12.0,
-                paths,
-                markers,
-            );
+            process_geometry(value, FeatureStyle::default(), paths, markers);
         }
         _ => {}
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn process_geometry(
     geom: &Value,
-    stroke_color: Rgba<u8>,
-    stroke_width: f32,
-    fill_color: Option<Rgba<u8>>,
-    marker_color: Rgba<u8>,
-    marker_size: f32,
+    style: FeatureStyle,
     paths: &mut Vec<PathOverlay>,
     markers: &mut Vec<MarkerOverlay>,
 ) {
@@ -118,8 +119,8 @@ fn process_geometry(
             if let Some(pos) = geojson_point(geom) {
                 markers.push(MarkerOverlay {
                     position: pos,
-                    color: marker_color,
-                    size: marker_size,
+                    color: style.marker_color,
+                    size: style.marker_size,
                 });
             }
         }
@@ -134,8 +135,8 @@ fn process_geometry(
                     {
                         markers.push(MarkerOverlay {
                             position: GeoPoint { lon, lat },
-                            color: marker_color,
-                            size: marker_size,
+                            color: style.marker_color,
+                            size: style.marker_size,
                         });
                     }
                 }
@@ -146,8 +147,8 @@ fn process_geometry(
             if pts.len() >= 2 {
                 paths.push(PathOverlay {
                     points: pts,
-                    stroke_color,
-                    stroke_width,
+                    stroke_color: style.stroke_color,
+                    stroke_width: style.stroke_width,
                     fill_color: None,
                 });
             }
@@ -160,8 +161,8 @@ fn process_geometry(
                         if pts.len() >= 2 {
                             paths.push(PathOverlay {
                                 points: pts,
-                                stroke_color,
-                                stroke_width,
+                                stroke_color: style.stroke_color,
+                                stroke_width: style.stroke_width,
                                 fill_color: None,
                             });
                         }
@@ -178,9 +179,9 @@ fn process_geometry(
                 if pts.len() >= 3 {
                     paths.push(PathOverlay {
                         points: pts,
-                        stroke_color,
-                        stroke_width,
-                        fill_color,
+                        stroke_color: style.stroke_color,
+                        stroke_width: style.stroke_width,
+                        fill_color: style.fill_color,
                     });
                 }
             }
@@ -196,9 +197,9 @@ fn process_geometry(
                         if pts.len() >= 3 {
                             paths.push(PathOverlay {
                                 points: pts,
-                                stroke_color,
-                                stroke_width,
-                                fill_color,
+                                stroke_color: style.stroke_color,
+                                stroke_width: style.stroke_width,
+                                fill_color: style.fill_color,
                             });
                         }
                     }

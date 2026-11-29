@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 /// Protocol-independent classification for retry, admission and adapter decisions.
+#[must_use]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ErrorKind {
@@ -25,6 +26,7 @@ pub enum ErrorKind {
     Backend,
 }
 
+#[must_use]
 #[derive(thiserror::Error, Debug, Clone)]
 #[non_exhaustive]
 pub enum MaptileError {
@@ -118,7 +120,6 @@ pub enum MaptileError {
 }
 
 impl MaptileError {
-    #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::SourceNotFound(_) | Self::StyleNotFound(_) | Self::TileNotFound(..) => {

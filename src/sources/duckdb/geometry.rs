@@ -158,7 +158,6 @@ impl GeometrySource {
         Ok(source)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn open_input(
         cfg: &GeoParquetSourceConfig,
         location: &str,

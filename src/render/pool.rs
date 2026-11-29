@@ -250,6 +250,12 @@ pub struct RendererPool {
     workers: WorkerGroup<RenderedImage>,
 }
 
+impl std::fmt::Debug for RendererPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RendererPool").finish_non_exhaustive()
+    }
+}
+
 impl RendererPool {
     pub fn new(cfg: PoolConfig) -> MaptileResult<Self> {
         let validated = cfg.validated()?;
