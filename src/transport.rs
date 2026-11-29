@@ -282,20 +282,11 @@ fn zstd_unavailable() -> MaptileError {
 }
 
 /// Inspect the first few bytes for a magic-number match. Useful when a source
-/// reports `TileEncoding::Uncompressed` but the payload is actually gzip
+/// reports `TileEncoding::Uncompressed` but the payload is actually compressed
 /// (common for legacy MBTiles dumps).
 #[must_use]
 pub fn sniff_encoding(data: &[u8]) -> Option<TileEncoding> {
-    if data.len() >= 2 && data[0] == 0x1f && data[1] == 0x8b {
-        return Some(TileEncoding::Gzip);
-    }
-    if data.len() >= 4 && data[..4] == [0x28, 0xb5, 0x2f, 0xfd] {
-        return Some(TileEncoding::Zstd);
-    }
-    if data.len() >= 2 && data[0] == 0x78 && matches!(data[1], 0x01 | 0x5e | 0x9c | 0xda) {
-        return Some(TileEncoding::Zlib);
-    }
-    None
+    TileEncoding::detect(data)
 }
 
 #[cfg(test)]
@@ -444,8 +435,18 @@ mod tests {
     #[test]
     fn roundtrip_zlib() {
         let encoded = encode_as(SAMPLE, TileEncoding::Zlib).unwrap();
+        assert_eq!(sniff_encoding(&encoded), Some(TileEncoding::Zlib));
         let decoded = decode(&encoded, TileEncoding::Zlib).unwrap();
         assert_eq!(&decoded[..], SAMPLE);
+    }
+
+    #[test]
+    fn sniff_encoding_accepts_non_32k_valid_zlib_headers() {
+        // CMF=0x08 (256-byte window, deflate), FLG=0x1d -> (0x08*256 + 0x1d) = 2077 = 31 * 67
+        assert_eq!(sniff_encoding(&[0x08, 0x1d]), Some(TileEncoding::Zlib));
+        // CMF=0x68 (16K window, deflate), FLG=0x81 -> (0x68*256 + 0x81) = 26753 = 31 * 863
+        assert_eq!(sniff_encoding(&[0x68, 0x81]), Some(TileEncoding::Zlib));
+        assert_eq!(sniff_encoding(&[0x78, 0x00]), None);
     }
 
     #[test]

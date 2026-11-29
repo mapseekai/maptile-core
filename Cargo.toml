@@ -46,7 +46,6 @@ flume = { version = "0.12", optional = true }
 maplibre_native = { path = "third_party/maplibre-native-rs", version = "=0.9.3", default-features = false, features = ["log"], optional = true }
 mlt-core = { version = "0.22.2", optional = true }
 ndarray = "0.17"
-ahash         = "0.8"
 moka = { version = "0.12", features = ["future"] }
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 parquet = { version = "59", default-features = false, features = ["arrow", "async"], optional = true }

@@ -58,6 +58,10 @@ DuckDB/GeoParquet 查询的中断句柄由借用连接的局部 guard 管理，�
 
 发现清单中出现重复源 ID 或工厂返回不同的 ID 时，`SourceCatalog::reconcile` 返回 `Config`。构建和校验失败时保留当前目录。 [目录发布与生命周期](architecture.md#目录发布与生命周期)
 
+### 废弃 API 与依赖清理
+
+移除生产未使用的 `EffectiveStyle::style_hash`、`EffectiveStyle::canonical_style_hash`、`canonical_style_hash_from_parts`、`FilterHash`、`canonical_filter_hash` 以及 `ahash` 依赖，保留 `StyleHash`、`ContentVersion` 与 `canonical_render_hash`。同步移除无生产调用的 `RasterImage::from_gdal_buffers` 与 `raster_from_rgba`（请直接使用 `RasterImage::from_rgba8`）。
+
 ### 错误分类
 
 渲染队列入队超时改为 `CapacityExhausted`；本地样式存储对未知 ID 返回新增的 `StyleNotFound`，文件检查、读取和 JSON 解析失败返回 `StyleFile { id, path, source }`，底层 `source` 保留 `Io` / `Json`。调用方应更新原先匹配 `Render` / `Style`、直接匹配样式 `Io` / `Json` 或解析错误字符串的逻辑。

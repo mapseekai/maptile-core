@@ -5,7 +5,7 @@
 //! See `third_party/tileserver-rs/LICENSE`.
 
 use crate::error::{MaptileError, MaptileResult};
-use crate::transport::MAX_DECODED_TILE_BYTES;
+use crate::transport::{MAX_DECODED_TILE_BYTES, check_decoded_size};
 use bytes::Bytes;
 use geo_types::{Coord, Geometry, LineString, Polygon};
 use mlt_core::encoder::{EncoderConfig, Network, Profile, Tessellation};
@@ -17,15 +17,6 @@ use std::collections::{HashMap, HashSet};
 const CONVERSION_WORK_BYTES: usize = 64 * 1024 * 1024;
 // Preserve the original limit for each stage independently of mlt-core defaults.
 const MLT_STAGE_BYTES: u32 = 20 * 1024 * 1024;
-
-fn check_tile_size(size: usize) -> MaptileResult<()> {
-    if size > MAX_DECODED_TILE_BYTES {
-        return Err(MaptileError::PayloadTooLarge {
-            limit: MAX_DECODED_TILE_BYTES,
-        });
-    }
-    Ok(())
-}
 
 fn charge(remaining: &mut usize, cost: usize) -> MaptileResult<()> {
     *remaining = remaining.checked_sub(cost).ok_or_else(|| {
@@ -175,7 +166,7 @@ fn check_mvt_work(bytes: &[u8], mut remaining: usize) -> MaptileResult<()> {
 
 /// Encode an uncompressed MVT tile to MLT bytes.
 pub fn mvt_to_mlt(mvt_bytes: &[u8]) -> MaptileResult<Bytes> {
-    check_tile_size(mvt_bytes.len())?;
+    check_decoded_size(mvt_bytes.len(), MAX_DECODED_TILE_BYTES)?;
     check_mvt_wire(mvt_bytes, CONVERSION_WORK_BYTES)?;
     std::panic::catch_unwind(|| {
         check_mvt_work(mvt_bytes, CONVERSION_WORK_BYTES)?;
@@ -188,7 +179,10 @@ pub fn mvt_to_mlt(mvt_bytes: &[u8]) -> MaptileResult<Bytes> {
         let mut output = Vec::new();
         for layer in layers {
             let encoded = layer.encode(config).map_err(transcode_error)?;
-            check_tile_size(output.len().saturating_add(encoded.len()))?;
+            check_decoded_size(
+                output.len().saturating_add(encoded.len()),
+                MAX_DECODED_TILE_BYTES,
+            )?;
             output.extend_from_slice(&encoded);
         }
         Ok(Bytes::from(output))
@@ -198,7 +192,7 @@ pub fn mvt_to_mlt(mvt_bytes: &[u8]) -> MaptileResult<Bytes> {
 
 /// Decode an MLT tile to MVT (protobuf) bytes.
 pub fn mlt_to_mvt(mlt_bytes: &[u8]) -> MaptileResult<Bytes> {
-    check_tile_size(mlt_bytes.len())?;
+    check_decoded_size(mlt_bytes.len(), MAX_DECODED_TILE_BYTES)?;
     let mut parser = mlt_core::Parser::with_max_size(MLT_STAGE_BYTES);
     let mut decoder = mlt_core::Decoder::with_max_size(MLT_STAGE_BYTES);
     let mut remaining = CONVERSION_WORK_BYTES;
@@ -273,7 +267,7 @@ pub fn mlt_to_mvt(mlt_bytes: &[u8]) -> MaptileResult<Bytes> {
             output = builder.end();
         }
         tile = output.end();
-        check_tile_size(tile.encoded_len())?;
+        check_decoded_size(tile.encoded_len(), MAX_DECODED_TILE_BYTES)?;
     }
     Ok(Bytes::from(tile.encode()))
 }

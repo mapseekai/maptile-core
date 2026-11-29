@@ -1,3 +1,4 @@
+use crate::core::tile_math::webmercator_to_wgs84;
 use duckdb::Connection;
 use serde_json::Value;
 
@@ -44,12 +45,9 @@ pub(super) fn metadata_bounds(column: Option<&Value>, srid: i32) -> Option<[f64;
         *out = bbox[i].as_f64()?;
     }
     if srid == 3857 {
-        bounds = [
-            bounds[0] / RADIUS * 180.0 / std::f64::consts::PI,
-            inverse_y(bounds[1]),
-            bounds[2] / RADIUS * 180.0 / std::f64::consts::PI,
-            inverse_y(bounds[3]),
-        ];
+        let (west, south) = webmercator_to_wgs84(bounds[0], bounds[1]);
+        let (east, north) = webmercator_to_wgs84(bounds[2], bounds[3]);
+        bounds = [west, south, east, north];
     } else if srid != 4326 {
         return None;
     }
@@ -77,8 +75,4 @@ pub(in crate::sources::duckdb) fn valid_bounds(b: [f64; 4]) -> bool {
         && b[3] <= 90.0
         && b[0] <= b[2]
         && b[1] <= b[3]
-}
-
-fn inverse_y(y: f64) -> f64 {
-    (y / RADIUS).sinh().atan().to_degrees()
 }

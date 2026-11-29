@@ -35,14 +35,12 @@ pub struct PmtilesConfig {
 }
 
 fn checked_coord(xyz: crate::sources::TileCoord) -> MaptileResult<pmtiles::TileCoord> {
-    if xyz.z > 30 || xyz.x >= (1_u32 << xyz.z) || xyz.y >= (1_u32 << xyz.z) {
-        return Err(MaptileError::InvalidRequest(format!(
+    pmtiles::TileCoord::new(xyz.z, xyz.x, xyz.y).map_err(|_| {
+        MaptileError::InvalidRequest(format!(
             "invalid tile coordinate {}/{}/{}",
             xyz.z, xyz.x, xyz.y
-        )));
-    }
-    pmtiles::TileCoord::new(xyz.z, xyz.x, xyz.y)
-        .map_err(|_| MaptileError::InvalidRequest("invalid tile coordinate".into()))
+        ))
+    })
 }
 
 // Follow archive directory entries rather than guessing occupied coordinates.

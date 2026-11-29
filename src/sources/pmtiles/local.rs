@@ -20,28 +20,7 @@ use tilejson::TileJSON;
 
 struct FileBackend {
     file: Arc<std::fs::File>,
-    stamp: FileIdentity,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileIdentity {
-    len: u64,
-    modified: SystemTime,
-    #[cfg(unix)]
-    device_inode: (u64, u64),
-}
-impl FileIdentity {
-    fn read(file: &std::fs::File) -> std::io::Result<Self> {
-        let meta = file.metadata()?;
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Ok(Self {
-            len: meta.len(),
-            modified: meta.modified()?,
-            #[cfg(unix)]
-            device_inode: (meta.dev(), meta.ino()),
-        })
-    }
+    stamp: FileStamp,
 }
 
 impl pmtiles::AsyncBackend for FileBackend {
@@ -60,7 +39,7 @@ impl pmtiles::AsyncBackend for FileBackend {
         let file = self.file.clone();
         let stamp = self.stamp.clone();
         let bytes = crate::transport::run_blocking(move || {
-            if FileIdentity::read(&file)? != stamp {
+            if FileStamp::from_file(&file)? != stamp {
                 return Err(MaptileError::VersionChanged("local PMTiles changed".into()));
             }
             let mut data = vec![0; length];
@@ -81,7 +60,7 @@ impl pmtiles::AsyncBackend for FileBackend {
                 }
                 read += count;
             }
-            if FileIdentity::read(&file)? != stamp {
+            if FileStamp::from_file(&file)? != stamp {
                 return Err(MaptileError::VersionChanged("local PMTiles changed".into()));
             }
             data.truncate(read);
@@ -119,17 +98,15 @@ impl std::fmt::Debug for LocalPmtilesSource {
 impl LocalPmtilesSource {
     pub async fn open(cfg: PmtilesConfig) -> MaptileResult<Self> {
         let path = cfg.path.clone();
-        let (file, stamp, validator) = crate::transport::run_blocking(move || {
+        let (file, stamp) = crate::transport::run_blocking(move || {
             let file = Arc::new(std::fs::File::open(path)?);
-            let stamp = FileIdentity::read(&file)?;
-            let validator = FileStamp::from_file(&file)
-                .ok()
-                .map(|stamp| format!("{stamp:?}"));
-            Ok((file, stamp, validator))
+            let stamp = FileStamp::from_file(&file)?;
+            Ok((file, stamp))
         })
         .await?;
         let last_modified = Some(stamp.modified);
-        let content_version = archive_content_version(&cfg.path, validator.as_deref());
+        let validator = format!("{stamp:?}");
+        let content_version = archive_content_version(&cfg.path, Some(&validator));
         let reader = Reader::open(FileBackend { file, stamp }).await?;
 
         let header = &reader.header;
@@ -282,7 +259,7 @@ mod tests {
             .unwrap();
         let file = Arc::new(std::fs::File::open(tempfile.path()).unwrap());
         let backend = FileBackend {
-            stamp: FileIdentity::read(&file).unwrap(),
+            stamp: FileStamp::from_file(&file).unwrap(),
             file,
         };
         let response = backend.read_exact(0, 15).await.unwrap();

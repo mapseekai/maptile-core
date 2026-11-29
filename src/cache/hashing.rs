@@ -43,20 +43,6 @@ impl std::fmt::Debug for StyleHash {
     }
 }
 
-#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
-pub struct FilterHash([u8; 16]);
-
-impl FilterHash {
-    #[must_use]
-    pub fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
-    #[must_use]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.0)
-    }
-}
-
 /// Full 256-bit source content fingerprint.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub struct ContentVersion([u8; 32]);
@@ -91,41 +77,6 @@ impl ContentVersion {
     }
 }
 
-/// Build a canonical byte stream from EffectiveStyle inputs.
-///
-/// Stream order (frozen at v1):
-///   \[CACHE_SCHEMA_VERSION u16 LE\]
-///   \[tile_size u32 LE\]
-///   \[scale u32 LE\]
-///   \[format_tag u8: 0=png 1=webp 2=jpg\]
-///   \[renderer_version u32 LE\]
-///   \[style_json_canonical_bytes len-prefixed (u64 LE) + bytes\]
-///
-/// The caller is responsible for producing `style_json_canonical_bytes`
-/// via `serde_json::to_vec` on the *normalized* (key-sorted) style struct.
-#[must_use]
-pub fn canonical_style_hash_from_parts(
-    tile_size: u32,
-    scale: u32,
-    format_tag: u8,
-    renderer_version: u32,
-    style_json_canonical: &[u8],
-) -> StyleHash {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&CACHE_SCHEMA_VERSION.to_le_bytes());
-    hasher.update(&tile_size.to_le_bytes());
-    hasher.update(&scale.to_le_bytes());
-    hasher.update(&[format_tag]);
-    hasher.update(&renderer_version.to_le_bytes());
-    let len: u64 = style_json_canonical.len() as u64;
-    hasher.update(&len.to_le_bytes());
-    hasher.update(style_json_canonical);
-    let h = hasher.finalize();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(h.as_bytes());
-    StyleHash(out)
-}
-
 /// Canonical identity for every input that can change raster bytes.
 ///
 /// `selection` is the canonical mosaic value. Distinct effective algorithms
@@ -143,7 +94,7 @@ pub fn canonical_render_hash(
         return StyleHash::NONE;
     }
 
-    let canonical = style.map_or_else(Vec::new, |s| s.canonical_render_bytes());
+    let canonical = style.map_or_else(Vec::new, |s| s.canonical_bytes());
     let mut hasher = blake3::Hasher::new();
     hasher.update(&CACHE_SCHEMA_VERSION.to_le_bytes());
     hasher.update(&tile_size.to_le_bytes());
@@ -160,55 +111,10 @@ pub fn canonical_render_hash(
     StyleHash(out)
 }
 
-/// Stable digest over a canonical filter representation.
-///
-/// Stream:
-///   \[CACHE_SCHEMA_VERSION u16 LE\]
-///   \[canonical_filter_bytes len-prefixed (u64 LE) + bytes\]
-///
-/// `canonical_filter` must be produced by the caller from a normalized
-/// AST (e.g. cql2::Expr serialized in canonical form). Two structurally
-/// equivalent filters must produce identical bytes.
-#[must_use]
-pub fn canonical_filter_hash(canonical_filter: &[u8]) -> FilterHash {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&CACHE_SCHEMA_VERSION.to_le_bytes());
-    let len: u64 = canonical_filter.len() as u64;
-    hasher.update(&len.to_le_bytes());
-    hasher.update(canonical_filter);
-    let h = hasher.finalize();
-    let mut out = [0u8; 16];
-    out.copy_from_slice(&h.as_bytes()[..16]);
-    FilterHash(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn raster_style_document_survives_and_all_fields_affect_cache_identity() {
-        use crate::raster::style::{EffectiveStyle, RasterStyle};
-        let document = serde_json::json!({"extensions": ["https://mapseekai.github.io/raster-style/extensions/raster/mosaic/v1.0.0/schema.json", "https://mapseekai.github.io/raster-style/extensions/raster/tile/v1.0.0/schema.json"], "version":"3.0","renderer":{"type":"gray","expression":"b1/b2"},"opacity":0.5,"raster:tile":{"format":"webp","tilesize":512},"raster:mosaic":{"pixel_selection":"highest","stage":"before_channels","rank_channel":1}});
-        let style =
-            EffectiveStyle::from_raster_style(RasterStyle::from_value(document.clone()).unwrap())
-                .unwrap();
-        assert_eq!(
-            style.raster_style(),
-            &RasterStyle::from_value(document.clone()).unwrap()
-        );
-        assert_eq!(style.tile_size, 512);
-        assert_eq!(style.format, crate::raster::style::RasterOutputFormat::Webp);
-        let mut changed = document;
-        changed["opacity"] = serde_json::json!(0.6);
-        let other =
-            EffectiveStyle::from_raster_style(RasterStyle::from_value(changed).unwrap()).unwrap();
-        assert_ne!(style.style_hash(), other.style_hash());
-        assert_ne!(
-            style.canonical_style_hash(256, 1, 0),
-            other.canonical_style_hash(256, 1, 0)
-        );
-    }
+    use crate::sources::MosaicPixelSelection;
 
     fn complete_style(document: serde_json::Value) -> crate::raster::style::EffectiveStyle {
         crate::raster::style::EffectiveStyle::from_raster_style(
@@ -216,7 +122,25 @@ mod tests {
         )
         .unwrap()
     }
-    use crate::sources::MosaicPixelSelection;
+
+    #[test]
+    fn raster_style_document_survives_and_all_fields_affect_cache_identity() {
+        let document = serde_json::json!({"extensions": ["https://mapseekai.github.io/raster-style/extensions/raster/mosaic/v1.0.0/schema.json", "https://mapseekai.github.io/raster-style/extensions/raster/tile/v1.0.0/schema.json"], "version":"3.0","renderer":{"type":"gray","expression":"b1/b2"},"opacity":0.5,"raster:tile":{"format":"webp","tilesize":512},"raster:mosaic":{"pixel_selection":"highest","stage":"before_channels","rank_channel":1}});
+        let style = complete_style(document.clone());
+        assert_eq!(
+            style.raster_style(),
+            &raster_style::Style::from_value(document.clone()).unwrap()
+        );
+        assert_eq!(style.tile_size, 512);
+        assert_eq!(style.format, crate::raster::style::RasterOutputFormat::Webp);
+        let mut changed = document;
+        changed["opacity"] = serde_json::json!(0.6);
+        let other = complete_style(changed);
+        assert_ne!(
+            canonical_render_hash(Some(&style), None, 256, 1, 0),
+            canonical_render_hash(Some(&other), None, 256, 1, 0)
+        );
+    }
 
     #[test]
     fn style_none_is_all_zero() {
@@ -235,49 +159,69 @@ mod tests {
     }
 
     #[test]
-    fn style_hash_changes_with_any_input() {
-        let base = canonical_style_hash_from_parts(256, 1, 0, 1, b"{\"a\":1}");
+    fn render_hash_changes_with_any_input() {
+        let style_a = complete_style(serde_json::json!({
+            "version": "3.0",
+            "renderer": {"type": "gray", "bidx": [1]}
+        }));
+        let style_b = complete_style(serde_json::json!({
+            "version": "3.0",
+            "renderer": {"type": "gray", "bidx": [2]}
+        }));
+        let base =
+            canonical_render_hash(Some(&style_a), Some(MosaicPixelSelection::First), 256, 1, 0);
         assert_ne!(
             base,
-            canonical_style_hash_from_parts(512, 1, 0, 1, b"{\"a\":1}"),
+            canonical_render_hash(Some(&style_a), Some(MosaicPixelSelection::First), 512, 1, 0),
             "tile_size"
         );
         assert_ne!(
             base,
-            canonical_style_hash_from_parts(256, 2, 0, 1, b"{\"a\":1}"),
+            canonical_render_hash(Some(&style_a), Some(MosaicPixelSelection::First), 256, 2, 0),
             "scale"
         );
         assert_ne!(
             base,
-            canonical_style_hash_from_parts(256, 1, 1, 1, b"{\"a\":1}"),
+            canonical_render_hash(Some(&style_a), Some(MosaicPixelSelection::First), 256, 1, 1),
             "format"
         );
         assert_ne!(
             base,
-            canonical_style_hash_from_parts(256, 1, 0, 2, b"{\"a\":1}"),
-            "renderer"
+            canonical_render_hash(Some(&style_a), Some(MosaicPixelSelection::Mean), 256, 1, 0),
+            "selection"
         );
         assert_ne!(
             base,
-            canonical_style_hash_from_parts(256, 1, 0, 1, b"{\"a\":2}"),
-            "style json"
+            canonical_render_hash(Some(&style_b), Some(MosaicPixelSelection::First), 256, 1, 0),
+            "style"
         );
     }
 
     #[test]
-    fn style_hash_is_stable_across_calls() {
-        let a = canonical_style_hash_from_parts(256, 1, 0, 1, b"{\"x\":42}");
-        let b = canonical_style_hash_from_parts(256, 1, 0, 1, b"{\"x\":42}");
+    fn render_hash_is_stable_across_calls() {
+        let style = complete_style(serde_json::json!({
+            "version": "3.0",
+            "renderer": {"type": "gray", "bidx": [1]}
+        }));
+        let a = canonical_render_hash(Some(&style), None, 256, 1, 0);
+        let b = canonical_render_hash(Some(&style), None, 256, 1, 0);
         assert_eq!(a, b);
     }
 
     #[test]
-    fn empty_style_json_is_not_style_none() {
-        // StyleHash::NONE (all zeros) represents an absent raster style.
-        // An empty canonical style JSON is a *real* (but empty) style. The
-        // two must never collide — otherwise the sentinel is unsound.
-        let h = canonical_style_hash_from_parts(256, 1, 0, 1, b"");
-        assert_ne!(h, StyleHash::NONE);
+    fn non_empty_render_input_is_not_style_none() {
+        let style = complete_style(serde_json::json!({
+            "version": "3.0",
+            "renderer": {"type": "gray", "bidx": [1]}
+        }));
+        assert_ne!(
+            canonical_render_hash(Some(&style), None, 256, 1, 0),
+            StyleHash::NONE
+        );
+        assert_ne!(
+            canonical_render_hash(None, Some(MosaicPixelSelection::First), 256, 1, 0),
+            StyleHash::NONE
+        );
     }
 
     #[test]
@@ -361,35 +305,5 @@ mod tests {
             ),
             "changing the authoritative external tile_size must change the hash"
         );
-    }
-
-    #[test]
-    fn render_style_stream_preserves_complete_document() {
-        let style = complete_style(
-            serde_json::json!({"extensions": ["https://mapseekai.github.io/raster-style/extensions/raster/tile/v1.0.0/schema.json"], "version": "3.0", "renderer": {"type": "pseudocolor", "bidx": vec![1], "colormap_name": "viridis"}, "raster:tile": {"format": "webp", "tilesize": 256, "lossless": true}, "resampling": {"read": "bilinear", "reproject": "bilinear"}}),
-        );
-        assert_eq!(style.canonical_render_bytes(), style.canonical_bytes());
-    }
-
-    #[test]
-    fn filter_hash_differs_by_input() {
-        let a = canonical_filter_hash(b"a=1");
-        let b = canonical_filter_hash(b"a=2");
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn filter_hash_stable() {
-        let a = canonical_filter_hash(b"a=1");
-        let b = canonical_filter_hash(b"a=1");
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn filter_hash_empty_input_distinct_from_default() {
-        // Sanity: empty bytes still produce a stable, non-trivial hash
-        // (distinct from FilterHash::from_bytes([0; 16]) for safety).
-        let h = canonical_filter_hash(b"");
-        assert_ne!(h, FilterHash::from_bytes([0u8; 16]));
     }
 }

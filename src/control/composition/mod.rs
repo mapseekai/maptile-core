@@ -8,8 +8,10 @@ use std::sync::Arc;
 
 pub use composite_mvt::DuplicateLayer;
 use composite_mvt::MvtComposer;
+use tokio::sync::Semaphore;
 
 use super::{SourceDescriptor, lifecycle::SourceSlot};
+use crate::error::{MaptileError, MaptileResult};
 pub(super) use compile::compile_graph;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,6 +53,28 @@ impl Default for CompositeLimits {
             max_decoded_bytes: 16 * 1024 * 1024,
             max_work_bytes: 64 * 1024 * 1024,
         }
+    }
+}
+
+impl CompositeLimits {
+    /// Validate that every configured limit is within supported bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MaptileError::Config`] when any bound is zero or exceeds its limit.
+    pub fn validate(&self) -> MaptileResult<()> {
+        if self.max_depth == 0
+            || self.max_depth > 64
+            || self.max_leaves == 0
+            || self.max_concurrency == 0
+            || self.max_concurrency > Semaphore::MAX_PERMITS
+            || self.max_decoded_bytes == 0
+            || self.max_compressed_bytes == 0
+            || self.max_work_bytes == 0
+        {
+            return Err(MaptileError::Config("invalid composite limits".into()));
+        }
+        Ok(())
     }
 }
 

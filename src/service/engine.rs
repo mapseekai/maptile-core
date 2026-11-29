@@ -7,7 +7,7 @@ use crate::{
     },
     control::{CompositeLimits, SourceCatalog, SourceDescriptor},
     core::response::TileOutcome,
-    error::{MaptileError, MaptileResult},
+    error::MaptileResult,
     sources::{MosaicPixelSelection, TileQuery, effective_pixel_selection},
 };
 
@@ -26,17 +26,7 @@ impl CatalogService {
         }
     }
     pub fn with_limits(cache: TileCache, limits: CompositeLimits) -> MaptileResult<Self> {
-        if limits.max_concurrency == 0
-            || limits.max_concurrency > tokio::sync::Semaphore::MAX_PERMITS
-            || limits.max_leaves == 0
-            || limits.max_depth == 0
-            || limits.max_depth > 64
-            || limits.max_decoded_bytes == 0
-            || limits.max_compressed_bytes == 0
-            || limits.max_work_bytes == 0
-        {
-            return Err(MaptileError::Config("invalid composite limits".into()));
-        }
+        limits.validate()?;
         Ok(Self {
             catalog: SourceCatalog::new(limits),
             cache,

@@ -67,6 +67,15 @@ fn tile_bbox(x: u32, y: u32, tile_length: f64) -> [f64; 4] {
     [min_x, max_y - tile_length, min_x + tile_length, max_y]
 }
 
+/// Web Mercator (`EPSG:3857`) bounding box `[min_x, min_y, max_x, max_y]` for a tile.
+#[cfg(any(all(feature = "postgres", feature = "raster"), test))]
+#[must_use]
+pub(crate) fn tile_mercator_bbox(z: u8, x: u32, y: u32) -> [f64; 4] {
+    assert!(z <= MAX_ZOOM, "zoom {z} must be <= {MAX_ZOOM}");
+    let tile_length = EARTH_CIRCUMFERENCE / f64::from(1_u32 << z);
+    tile_bbox(x, y, tile_length)
+}
+
 /// Convert bounding box to a tile box `(min_x, min_y, max_x, max_y)` for a given zoom
 #[must_use]
 pub fn bbox_to_xyz(left: f64, bottom: f64, right: f64, top: f64, zoom: u8) -> (u32, u32, u32, u32) {
@@ -164,5 +173,19 @@ mod tests {
                 assert_eq!(northwest.1, tile_envelope_4326(z, 0, 1).3);
             }
         }
+    }
+
+    #[test]
+    fn mercator_bbox_covers_world_and_adjacent_tiles() {
+        let half = EARTH_CIRCUMFERENCE / 2.0;
+        let world = tile_mercator_bbox(0, 0, 0);
+        assert!((world[0] + half).abs() < 1e-6);
+        assert!((world[1] + half).abs() < 1e-6);
+        assert!((world[2] - half).abs() < 1e-6);
+        assert!((world[3] - half).abs() < 1e-6);
+
+        let left = tile_mercator_bbox(2, 0, 0);
+        let right = tile_mercator_bbox(2, 1, 0);
+        assert!((left[2] - right[0]).abs() < 1e-6);
     }
 }
