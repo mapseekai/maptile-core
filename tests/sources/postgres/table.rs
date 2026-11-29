@@ -153,12 +153,26 @@ async fn batch_coordinates_are_not_shadowed_by_source_identifiers() {
                 .unwrap();
         }
         let mut config = cfg_for(&guard.name, table);
-        config.properties = Some(vec!["name".into()]);
+        let property = if table == "tile" {
+            pool.get()
+                .await
+                .unwrap()
+                .batch_execute(&format!(
+                    "ALTER TABLE \"{}\".\"{table}\" RENAME COLUMN name TO tile",
+                    guard.name
+                ))
+                .await
+                .unwrap();
+            "tile"
+        } else {
+            "name"
+        };
+        config.properties = Some(vec![property.into()]);
         config.id_column = Some("id".into());
         let source = PostgresTableSource::open(pool, config)
             .await
             .unwrap()
-            .with_allowed_columns(Arc::new(std::collections::HashSet::from(["name".into()])));
+            .with_allowed_columns(Arc::new(std::collections::HashSet::from([property.into()])));
         let coords = [
             TileCoord {
                 z: 8,
@@ -176,7 +190,7 @@ async fn batch_coordinates_are_not_shadowed_by_source_identifiers() {
                 y: 127,
             },
         ];
-        let filter = parse_cql2("name = 'a'").unwrap();
+        let filter = parse_cql2(&format!("{property} = 'a'")).unwrap();
         let query = TileQuery {
             filter: Some(&filter),
             ..TileQuery::default()
@@ -199,7 +213,7 @@ async fn batch_coordinates_are_not_shadowed_by_source_identifiers() {
             }
             let decoded = mvt::decode(&actual[0].data).unwrap();
             assert_eq!(decoded.layers[0].name, table);
-            assert_eq!(decoded.layers[0].keys, ["name"]);
+            assert_eq!(decoded.layers[0].keys, [property]);
             assert!(
                 decoded.layers[0]
                     .features
@@ -326,10 +340,12 @@ async fn batch_preserves_projected_properties_feature_ids_and_filter_validation(
     let filtered = source.read_tile_batch(&coords, Some(&query)).await.unwrap();
     for (coord, tile) in coords.into_iter().zip(filtered) {
         let single = source.get_tile(coord, Some(&query)).await.unwrap();
-        assert_eq!(
-            tile.data,
-            maptile_core::transport::decode(&single.data, single.info.encoding).unwrap()
-        );
+        assert_eq!(tile.data, single.data);
+        assert_eq!(tile.info, single.info);
+        if coord.z == 0 {
+            assert!(tile.data.is_empty());
+            continue;
+        }
         assert_ne!(tile.data, unfiltered[0].data);
         let decoded = mvt::decode(&tile.data).unwrap();
         assert_eq!(decoded.layers[0].keys, ["name"]);
@@ -342,6 +358,113 @@ async fn batch_preserves_projected_properties_feature_ids_and_filter_validation(
         ..TileQuery::default()
     };
     assert!(source.read_tile_batch(&coords, Some(&query)).await.is_err());
+}
+
+#[tokio::test]
+async fn extent_and_explicit_minzoom_apply_to_single_and_batch_sql() {
+    use maptile_core::{
+        error::MaptileError,
+        filter::parse_cql2,
+        sources::{TileQuery, mvt},
+    };
+
+    let Some(dsn) = common::postgres::pg_dsn() else {
+        return;
+    };
+    let guard = common::postgres::SchemaGuard::create(&dsn).await;
+    create_simple_table(&dsn, &guard.name, "extent").await;
+    let pool = make_pool(&dsn).await;
+    let mut config = cfg_for(&guard.name, "extent");
+    config.extent = 0;
+    assert!(matches!(
+        PostgresTableSource::open(pool.clone(), config.clone()).await,
+        Err(MaptileError::Config(_))
+    ));
+    config.extent = 1024;
+    config.minzoom = Some(1);
+    let source = PostgresTableSource::open(pool, config)
+        .await
+        .unwrap()
+        .with_allowed_columns(Arc::new(["name".into()].into_iter().collect()));
+    assert_eq!(source.tilejson().minzoom, Some(1));
+    assert!(source.table_info().derived_min_zoom.unwrap() > 1);
+    let filter = parse_cql2("name = 'b'").unwrap();
+    let query = TileQuery {
+        filter: Some(&filter),
+        bbox: Some([-1.0, -1.0, 2.0, 2.0]),
+        ..Default::default()
+    };
+    let coords = [
+        TileCoord { z: 0, x: 0, y: 0 },
+        TileCoord { z: 1, x: 1, y: 0 },
+    ];
+    let batch = source.read_tile_batch(&coords, Some(&query)).await.unwrap();
+    for (coord, batched) in coords.into_iter().zip(batch.iter()) {
+        let single = source.get_tile(coord, Some(&query)).await.unwrap();
+        assert_eq!(single.data, batched.data);
+        assert_eq!(single.info, batched.info);
+    }
+    assert!(batch[0].data.is_empty());
+    let rendered = mvt::decode(&batch[1].data).unwrap();
+    assert_eq!(rendered.layers[0].extent, Some(1024));
+    assert_eq!(rendered.layers[0].features.len(), 1);
+}
+
+#[tokio::test]
+async fn large_postgis_tiles_report_output_and_candidate_limits() {
+    use maptile_core::{error::MaptileError, transport::MAX_DECODED_TILE_BYTES};
+
+    let Some(dsn) = common::postgres::pg_dsn() else {
+        return;
+    };
+    let guard = common::postgres::SchemaGuard::create(&dsn).await;
+    create_simple_table(&dsn, &guard.name, "limited").await;
+    let pool = make_pool(&dsn).await;
+    let table = format!("\"{}\".limited", guard.name);
+    let conn = pool.get().await.unwrap();
+    conn.batch_execute(&format!(
+        "UPDATE {table} SET name = repeat('x', 17 * 1024 * 1024) WHERE id = 1"
+    ))
+    .await
+    .unwrap();
+    let mut config = cfg_for(&guard.name, "limited");
+    config.minzoom = Some(0);
+    let source = PostgresTableSource::open(pool, config).await.unwrap();
+    let coord = TileCoord { z: 0, x: 0, y: 0 };
+    for error in [
+        source.get_tile(coord, None).await.unwrap_err(),
+        source.read_tile_batch(&[coord], None).await.unwrap_err(),
+    ] {
+        assert!(matches!(
+            error,
+            MaptileError::PayloadTooLarge {
+                limit: MAX_DECODED_TILE_BYTES
+            }
+        ));
+    }
+    conn.batch_execute(&format!(
+        "UPDATE {table} SET name = repeat('x', 65 * 1024 * 1024) WHERE id = 1"
+    ))
+    .await
+    .unwrap();
+    assert!(matches!(
+        source.get_tile(coord, None).await,
+        Err(MaptileError::Resource(_))
+    ));
+    conn.batch_execute(&format!(
+        "UPDATE {table} SET name = 'x';
+         INSERT INTO {table} (name, geom)
+         SELECT 'x', ST_SetSRID(ST_MakePoint(1, 1), 4326)
+         FROM generate_series(1, 100000)"
+    ))
+    .await
+    .unwrap();
+    for error in [
+        source.get_tile(coord, None).await.unwrap_err(),
+        source.read_tile_batch(&[coord], None).await.unwrap_err(),
+    ] {
+        assert!(matches!(error, MaptileError::Resource(_)));
+    }
 }
 
 #[tokio::test]
@@ -582,6 +705,92 @@ async fn point_table_keeps_its_exact_degenerate_extent() {
 }
 
 #[tokio::test]
+async fn shutdown_waits_for_cancelled_table_discovery_sql() {
+    use common::postgres::{CANCELLATION_WATCHDOG, CancellationGate};
+    use maptile_core::{
+        cache::{ContentVersion, TileCache},
+        control::{CatalogService, DiscoveredDataset, Inventory, TileDriver},
+        error::MaptileError,
+    };
+    use tokio::time::{Instant, timeout};
+
+    let Some(dsn) = common::postgres::pg_dsn() else {
+        return;
+    };
+    let schema = common::postgres::SchemaGuard::create(&dsn).await;
+    create_simple_table(&dsn, &schema.name, "input").await;
+    let monitor_pool = make_pool(&dsn).await;
+    let monitor = monitor_pool.get().await.unwrap();
+    let mut gate_owner = monitor_pool.get().await.unwrap();
+    let mut gate = CancellationGate::start(&monitor, &dsn).await;
+    let pool = make_pool(&gate.dsn).await;
+    monitor
+        .batch_execute(&format!(
+            r#"
+            CREATE FUNCTION "{s}".hold_bounds(value geometry) RETURNS geometry LANGUAGE plpgsql AS $$
+            BEGIN
+                PERFORM pg_advisory_xact_lock({lock_key}, 1);
+                RETURN value;
+            END $$;
+            CREATE VIEW "{s}".discovery AS
+                SELECT "{s}".hold_bounds(geom)::geometry(Point,4326) AS geom
+                FROM "{s}".input LIMIT 1;
+            "#,
+            s = schema.name,
+            lock_key = gate.lock_key,
+        ))
+        .await
+        .unwrap();
+    let config = cfg_for(&schema.name, "discovery");
+    let service = Arc::new(CatalogService::new(TileCache::new(4, None, None).unwrap()));
+    let locks = gate.hold(&mut gate_owner).await;
+    let reconcile = tokio::spawn({
+        let service = service.clone();
+        async move {
+            let inventory = [DiscoveredDataset {
+                id: config.id.clone().into(),
+                dataset: "postgis:discovery".into(),
+                revision: ContentVersion::from_input(b"test"),
+            }];
+            service
+                .catalog()
+                .reconcile(0, "postgis", Inventory::Complete(&inventory), |_| {
+                    let (pool, config) = (pool.clone(), config.clone());
+                    async move {
+                        Ok(Arc::new(PostgresTableSource::open(pool, config).await?)
+                            as Arc<dyn TileDriver>)
+                    }
+                })
+                .await
+        }
+    });
+    let pid = gate.wait_for_query().await;
+    reconcile.abort();
+    assert!(
+        timeout(CANCELLATION_WATCHDOG, reconcile)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .is_cancelled()
+    );
+    let release = gate.pause_cancellation(pid).await;
+    let mut drain = Box::pin(
+        service
+            .catalog()
+            .shutdown(Instant::now() + CANCELLATION_WATCHDOG),
+    );
+    assert!(futures_util::poll!(drain.as_mut()).is_pending());
+    assert!(matches!(
+        service.catalog().shutdown(Instant::now()).await,
+        Err(MaptileError::Deadline),
+    ));
+    release.send(()).unwrap();
+    drain.await.unwrap();
+    gate.assert_inactive(pid).await;
+    locks.commit().await.unwrap();
+}
+
+#[tokio::test]
 async fn opening_source_leaves_busy_connections_to_tile_queries() {
     let Some(dsn) = common::postgres::pg_dsn() else {
         return;
@@ -709,48 +918,221 @@ async fn registration_under_tile_load() {
 
 #[tokio::test]
 async fn edited_revision_bypasses_old_tiles_and_rediscovers_fields() {
+    use maptile_core::{
+        cache::TileCache,
+        control::CatalogService,
+        service::{ReadTarget, TileStack},
+        sources::mvt,
+    };
+
     let Some(dsn) = common::postgres::pg_dsn() else {
         return;
     };
     let g = common::postgres::SchemaGuard::create(&dsn).await;
     create_simple_table(&dsn, &g.name, "t").await;
     let pool = make_pool(&dsn).await;
-    let cache = Arc::new(maptile_core::cache::TileCache::new(1, None, None).unwrap());
-    let manager = maptile_core::sources::manager::SourceManager::new().with_cache(cache);
     let old = PostgresTableSource::open(pool.clone(), cfg_for(&g.name, "t"))
         .await
         .unwrap()
         .with_edit_revision(Some("before".into()));
-    let old_version = old.content_version();
-    let id = old.id().to_owned();
-    manager.register(Arc::new(old));
+    let engine = Arc::new(CatalogService::new(TileCache::new(1, None, None).unwrap()));
+    let stack = TileStack::builder(engine.clone()).build();
+    let mut update = engine.catalog().update();
+    update.put(Arc::new(old)).unwrap();
+    engine.catalog().publish(update).unwrap();
+    let old_snapshot = engine.catalog().snapshot();
+    let old_revision = old_snapshot.describe("t").unwrap().revision;
+    let request = ReadTarget::new("t", "public").at(TileCoord {
+        z: 8,
+        x: 128,
+        y: 127,
+    });
+    let before = stack.read(request).await.unwrap();
+    let before = before.tile().unwrap();
+    let conn = pool.get().await.unwrap();
+    conn.batch_execute(&format!(
+        "ALTER TABLE \"{schema}\".t ADD COLUMN extra text;
+         UPDATE \"{schema}\".t SET extra='new';
+         ALTER TABLE \"{schema}\".t DROP COLUMN name",
+        schema = g.name,
+    ))
+    .await
+    .unwrap();
+    drop(conn);
+    let cached = stack.read(request).await.unwrap();
+    assert_eq!(cached.tile().unwrap().data, before.data);
+
+    let fresh = PostgresTableSource::open(pool, cfg_for(&g.name, "t"))
+        .await
+        .unwrap()
+        .with_edit_revision(Some("after".into()));
+    let mut update = engine.catalog().update();
+    update.put(Arc::new(fresh)).unwrap();
+    engine.catalog().publish(update).unwrap();
+    let new_snapshot = engine.catalog().snapshot();
+    let descriptor = new_snapshot.describe("t").unwrap();
+    assert_ne!(descriptor.revision, old_revision);
+    assert_eq!(
+        descriptor.tilejson.other.get("mapseek_revision"),
+        Some(&serde_json::json!("after"))
+    );
+    let fields = &descriptor.tilejson.vector_layers.as_ref().unwrap()[0].fields;
+    assert!(fields.contains_key("extra"));
+    assert!(!fields.contains_key("name"));
+    let after = stack.read(request).await.unwrap();
+    let after = after.tile().unwrap();
+    assert_ne!(before.data, after.data);
+    let tile = mvt::decode(&after.data).unwrap();
+    let layer = &tile.layers[0];
+    assert!(layer.keys.iter().any(|key| key == "extra"));
+    assert!(!layer.keys.iter().any(|key| key == "name"));
+    assert!(
+        layer
+            .values
+            .iter()
+            .any(|value| value.string_value.as_deref() == Some("new"))
+    );
+}
+
+#[tokio::test]
+async fn catalog_composites_merge_live_postgis_layers() {
+    use maptile_core::{
+        cache::TileCache,
+        control::{CatalogService, CompositeDeclaration, DuplicateLayer, MemberFailurePolicy},
+        service::{ReadTarget, TileStack},
+        sources::mvt,
+    };
+    use std::collections::BTreeMap;
+
+    let Some(dsn) = common::postgres::pg_dsn() else {
+        return;
+    };
+    let schema = common::postgres::SchemaGuard::create(&dsn).await;
+    create_simple_table(&dsn, &schema.name, "roads").await;
+    create_simple_table(&dsn, &schema.name, "buildings").await;
+    let pool = make_pool(&dsn).await;
+    let roads = PostgresTableSource::open(
+        pool.clone(),
+        PostgresTableConfig::new("roads", &schema.name, "roads"),
+    )
+    .await
+    .unwrap();
+    let buildings = PostgresTableSource::open(
+        pool,
+        PostgresTableConfig::new("buildings", &schema.name, "buildings"),
+    )
+    .await
+    .unwrap();
+    let engine = Arc::new(CatalogService::new(TileCache::new(4, None, None).unwrap()));
+    let stack = TileStack::builder(engine.clone()).build();
+    let lazy = CompositeDeclaration {
+        id: "lazy".into(),
+        members: vec!["roads".into(), "buildings".into()],
+        lazy: true,
+        duplicate_layer: DuplicateLayer::Error,
+        failure_policy: MemberFailurePolicy::FailFast,
+    };
+    let mut update = engine.catalog().update();
+    update.put(Arc::new(roads)).unwrap();
+    update.composite(lazy.clone()).unwrap();
+    engine.catalog().publish(update).unwrap();
+
     let coord = TileCoord {
         z: 8,
         x: 128,
         y: 127,
     };
-    let before = manager.get_tile(&id, coord, None).await.unwrap();
-    let conn = pool.get().await.unwrap();
-    conn.batch_execute(&format!("ALTER TABLE \"{}\".t ADD COLUMN extra text; UPDATE \"{}\".t SET extra='new'; ALTER TABLE \"{}\".t DROP COLUMN name",g.name,g.name,g.name)).await.unwrap();
-    drop(conn);
-    let fresh = PostgresTableSource::open(pool, cfg_for(&g.name, "t"))
+    let read_layers = |id: &'static str| {
+        let stack = &stack;
+        async move {
+            let result = stack
+                .read(ReadTarget::new(id, "public").at(coord))
+                .await
+                .unwrap();
+            mvt::decode(&result.tile().unwrap().data)
+                .unwrap()
+                .layers
+                .into_iter()
+                .map(|layer| (layer.name, layer.features.len()))
+                .collect::<BTreeMap<_, _>>()
+        }
+    };
+    assert_eq!(
+        read_layers("lazy").await,
+        BTreeMap::from([("roads".to_owned(), 2)])
+    );
+
+    let mut update = engine.catalog().update();
+    update.put(Arc::new(buildings)).unwrap();
+    update
+        .composite(CompositeDeclaration {
+            id: "eager".into(),
+            lazy: false,
+            ..lazy
+        })
+        .unwrap();
+    engine.catalog().publish(update).unwrap();
+    let expected = BTreeMap::from([("roads".to_owned(), 2), ("buildings".to_owned(), 2)]);
+    assert_eq!(read_layers("lazy").await, expected);
+    assert_eq!(read_layers("eager").await, expected);
+}
+
+#[tokio::test]
+async fn versionless_table_reads_committed_edits_without_republishing() {
+    use maptile_core::{
+        cache::{CacheZoomRange, TileCache},
+        control::CatalogService,
+        service::{ReadTarget, TileStack},
+    };
+
+    let Some(dsn) = common::postgres::pg_dsn() else {
+        return;
+    };
+    let guard = common::postgres::SchemaGuard::create(&dsn).await;
+    create_simple_table(&dsn, &guard.name, "live").await;
+    let pool = make_pool(&dsn).await;
+    let mut config = cfg_for(&guard.name, "live");
+    config.cache_zoom = Some(CacheZoomRange::default());
+    let source = Arc::new(
+        PostgresTableSource::open(pool.clone(), config)
+            .await
+            .unwrap(),
+    );
+    let engine = Arc::new(CatalogService::new(TileCache::new(4, None, None).unwrap()));
+    let mut update = engine.catalog().update();
+    update.put(source.clone()).unwrap();
+    engine.catalog().publish(update).unwrap();
+    let stack = TileStack::builder(engine).build();
+    let request = ReadTarget::new("t", "public").at(TileCoord {
+        z: 8,
+        x: 128,
+        y: 127,
+    });
+    let original = stack
+        .read(request)
         .await
         .unwrap()
-        .with_edit_revision(Some("after".into()));
-    assert_ne!(old_version, fresh.content_version());
+        .tile()
+        .unwrap()
+        .data
+        .clone();
+
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "UPDATE \"{}\".live SET name = 'edited'",
+            guard.name
+        ))
+        .await
+        .unwrap();
+    let updated = stack.read(request).await.unwrap();
+    let updated = &updated.tile().unwrap().data;
+    assert_ne!(*updated, original);
     assert_eq!(
-        fresh.tilejson().other.get("mapseek_revision"),
-        Some(&serde_json::json!("after"))
+        *updated,
+        source.get_tile(request.coord, None).await.unwrap().data
     );
-    assert_eq!(
-        fresh.content_version(),
-        fresh.clone_source().content_version()
-    );
-    assert!(fresh.table_info().properties.contains(&"extra".into()));
-    assert!(!fresh.table_info().properties.contains(&"name".into()));
-    manager.register(Arc::new(fresh));
-    let after = manager.get_tile(&id, coord, None).await.unwrap();
-    assert_ne!(before.data, after.data);
 }
 
 #[tokio::test]
@@ -938,7 +1320,7 @@ async fn bounds_override_takes_precedence_over_auto() {
 // cutover to inline filter SQL).
 
 #[tokio::test]
-async fn clone_source_serves_tiles() {
+async fn cloned_table_source_serves_same_tile_and_revision() {
     let dsn = match common::postgres::pg_dsn() {
         Some(d) => d,
         None => return,
@@ -949,7 +1331,7 @@ async fn clone_source_serves_tiles() {
         .await
         .unwrap();
     // Use a zoom above the advertised derived minimum for this small dataset.
-    let cloned = src.clone_source();
+    let cloned = src.clone();
     let r1 = src
         .get_tile(
             TileCoord {
@@ -973,7 +1355,8 @@ async fn clone_source_serves_tiles() {
         .await
         .unwrap();
     assert!(!r1.data.is_empty());
-    assert!(!r2.data.is_empty());
+    assert_eq!(r1.data, r2.data);
+    assert_eq!(src.content_version(), cloned.content_version());
 }
 
 #[tokio::test]
@@ -1065,7 +1448,9 @@ async fn finite_reversed_bbox_retains_postgis_envelope_semantics() {
     };
     let guard = common::postgres::SchemaGuard::create(&dsn).await;
     create_simple_table(&dsn, &guard.name, "envelope").await;
-    let source = PostgresTableSource::open(make_pool(&dsn).await, cfg_for(&guard.name, "envelope"))
+    let mut config = cfg_for(&guard.name, "envelope");
+    config.minzoom = Some(0);
+    let source = PostgresTableSource::open(make_pool(&dsn).await, config)
         .await
         .unwrap();
     let xyz = TileCoord { z: 0, x: 0, y: 0 };

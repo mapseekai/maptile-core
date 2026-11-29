@@ -41,9 +41,7 @@ mod mbtiles_tools_smoke {
 mod mbtiles {
     use maptile_core::error::MaptileError;
     use maptile_core::sources::mbtiles::{MbtilesConfig, MbtilesSource};
-    use maptile_core::sources::{
-        TileCoord, TileEncoding, TileEtagResponse, TileFormat, TileSource,
-    };
+    use maptile_core::sources::{TileCoord, TileEncoding, TileFormat, TileSource};
     use std::path::PathBuf;
 
     #[tokio::test]
@@ -57,6 +55,56 @@ mod mbtiles {
         };
         let src = MbtilesSource::open(cfg).await.expect("open");
         assert_eq!(src.id(), "s");
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_cancelled_archive_inspection() {
+        use maptile_core::{
+            cache::{ContentVersion, TileCache},
+            control::{CatalogService, DiscoveredDataset, Inventory, TileDriver},
+        };
+        use std::sync::Arc;
+        use tokio::time::{Duration, Instant};
+
+        let fixture = fixture();
+        let writer = rusqlite::Connection::open(fixture.path()).unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let service = CatalogService::new(TileCache::new(4, None, None).unwrap());
+        let cfg = MbtilesConfig {
+            id: "locked".into(),
+            path: fixture.path().into(),
+            serve_as: None,
+            description: None,
+        };
+        let inventory = [DiscoveredDataset {
+            id: "locked".into(),
+            dataset: "locked.mbtiles".into(),
+            revision: ContentVersion::from_input(b"test"),
+        }];
+        let mut reconcile = Box::pin(service.catalog().reconcile(
+            0,
+            "files",
+            Inventory::Complete(&inventory),
+            |_| {
+                let cfg = cfg.clone();
+                async move { Ok(Arc::new(MbtilesSource::open(cfg).await?) as Arc<dyn TileDriver>) }
+            },
+        ));
+        assert!(futures_util::poll!(reconcile.as_mut()).is_pending());
+        drop(reconcile);
+        assert!(matches!(
+            service
+                .catalog()
+                .shutdown(Instant::now() + Duration::from_millis(100))
+                .await,
+            Err(MaptileError::Deadline)
+        ));
+        writer.execute_batch("ROLLBACK").unwrap();
+        service
+            .catalog()
+            .shutdown(Instant::now() + Duration::from_secs(3))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -121,6 +169,92 @@ mod mbtiles {
     }
 
     #[tokio::test]
+    async fn png_archive_rejects_raster_style_before_layers_and_batch_reads() {
+        use maptile_core::{
+            cache::{StyleHash, TileCache},
+            control::CatalogService,
+            error::MaptileResult,
+            raster::style::EffectiveStyle,
+            service::{
+                ReadTarget, TileLayer, TileOutcome, TileService, TileStack, ValidatedTileRequest,
+            },
+            sources::TileQuery,
+        };
+        use std::sync::Arc;
+
+        struct UnreachableLayer;
+        #[async_trait::async_trait]
+        impl TileLayer for UnreachableLayer {
+            async fn read(
+                &self,
+                _: &ValidatedTileRequest<'_>,
+                _: TileService<'_>,
+            ) -> MaptileResult<TileOutcome> {
+                panic!("style admission must precede layers")
+            }
+        }
+
+        let fixture = fixture();
+        let source = Arc::new(
+            MbtilesSource::open(MbtilesConfig {
+                id: "archive".into(),
+                path: fixture.path().to_path_buf(),
+                serve_as: None,
+                description: None,
+            })
+            .await
+            .unwrap(),
+        );
+        assert_eq!(source.tile_info().format, TileFormat::Png);
+        let service = Arc::new(CatalogService::new(TileCache::new(1, None, None).unwrap()));
+        let mut update = service.catalog().update();
+        update.put(source.clone()).unwrap();
+        service.catalog().publish(update).unwrap();
+        let coord = TileCoord { z: 0, x: 0, y: 0 };
+        let target = ReadTarget::new("archive", "public");
+        let stack = TileStack::builder(service.clone()).build();
+        let original = stack.read(target.at(coord)).await.unwrap();
+        let layered = TileStack::builder(service).layer(UnreachableLayer).build();
+        let document = raster_style::Style::from_json(
+            r#"{"version":"3.0","renderer":{"type":"gray","bidx":[1]}}"#,
+        )
+        .unwrap();
+        let style = EffectiveStyle::from_raster_style(document).unwrap();
+
+        for query in [
+            TileQuery {
+                style: Some(&style),
+                ..Default::default()
+            },
+            TileQuery {
+                style_hash: Some(StyleHash::from_bytes([7; 32])),
+                ..Default::default()
+            },
+        ] {
+            let styled = ReadTarget {
+                query: Some(&query),
+                ..target
+            };
+            let errors = [
+                layered.read(styled.at(coord)).await.unwrap_err(),
+                stack.read_batch(styled, &[coord]).await.unwrap_err(),
+                source.get_tile(coord, Some(&query)).await.unwrap_err(),
+                source
+                    .read_tile_batch(&[coord], Some(&query))
+                    .await
+                    .unwrap_err(),
+            ];
+            assert!(
+                errors
+                    .into_iter()
+                    .all(|error| matches!(error, MaptileError::Unsupported(_)))
+            );
+        }
+        let warm = stack.read(target.at(coord)).await.unwrap();
+        assert_eq!(warm.tile().unwrap().data, original.tile().unwrap().data);
+    }
+
+    #[tokio::test]
     async fn get_tile_returns_not_found_for_missing_coord() {
         let fixture = fixture();
         let cfg = MbtilesConfig {
@@ -135,31 +269,6 @@ mod mbtiles {
             .await
             .unwrap_err();
         assert!(matches!(err, MaptileError::TileNotFound(5, 9, 9)));
-    }
-
-    #[tokio::test]
-    async fn get_tile_with_etag_round_trip() {
-        let fixture = fixture();
-        let cfg = MbtilesConfig {
-            id: "s".into(),
-            path: fixture.path().to_path_buf(),
-            serve_as: None,
-            description: None,
-        };
-        let src = MbtilesSource::open(cfg).await.unwrap();
-        let first = src
-            .get_tile_with_etag(TileCoord { z: 0, x: 0, y: 0 }, None, None)
-            .await
-            .unwrap();
-        let etag = match first {
-            TileEtagResponse::Fresh { etag, .. } => etag,
-            _ => panic!("expected Fresh"),
-        };
-        let second = src
-            .get_tile_with_etag(TileCoord { z: 0, x: 0, y: 0 }, None, Some(&etag))
-            .await
-            .unwrap();
-        assert!(matches!(second, TileEtagResponse::NotModified));
     }
 
     #[tokio::test]
@@ -183,7 +292,14 @@ mod mbtiles {
     }
 
     #[tokio::test]
-    async fn clone_source_works() {
+    async fn republishing_the_same_archive_handle_keeps_its_pool_readable() {
+        use maptile_core::{
+            cache::TileCache,
+            control::CatalogService,
+            service::{ReadTarget, TileStack},
+        };
+        use std::sync::Arc;
+
         let fixture = fixture();
         let cfg = MbtilesConfig {
             id: "s".into(),
@@ -192,12 +308,21 @@ mod mbtiles {
             description: None,
         };
         let src = MbtilesSource::open(cfg).await.unwrap();
-        let cloned = src.clone_source();
-        assert_eq!(cloned.id(), "s");
-        cloned
-            .get_tile(TileCoord { z: 0, x: 0, y: 0 }, None)
-            .await
-            .unwrap();
+        let coord = TileCoord { z: 0, x: 0, y: 0 };
+        let expected = src.clone().get_tile(coord, None).await.unwrap().data;
+        let handle = Arc::new(src);
+        let service = Arc::new(CatalogService::new(TileCache::new(1, None, None).unwrap()));
+        let stack = TileStack::builder(service.clone()).build();
+        for scope in ["before", "after"] {
+            let mut update = service.catalog().update();
+            update.put(handle.clone()).unwrap();
+            service.catalog().publish(update).unwrap();
+            let outcome = stack
+                .read(ReadTarget::new("s", scope).at(coord))
+                .await
+                .unwrap();
+            assert_eq!(outcome.tile().unwrap().data, expected);
+        }
     }
 
     // Each test owns a complete PNG archive; no shared on-disk fixture or
@@ -206,7 +331,8 @@ mod mbtiles {
     #[tokio::test]
     async fn replacing_archive_cannot_fill_the_new_generation_from_the_old_pool() {
         use maptile_core::cache::TileCache;
-        use maptile_core::sources::manager::SourceManager;
+        use maptile_core::control::CatalogService;
+        use maptile_core::service::{ReadTarget, TileStack};
         use std::sync::Arc;
 
         let first = fixture();
@@ -218,26 +344,45 @@ mod mbtiles {
         };
         let old = Arc::new(MbtilesSource::open(cfg.clone()).await.unwrap());
         let version = old.content_version();
-        let manager =
-            SourceManager::new().with_cache(Arc::new(TileCache::new(8, None, None).unwrap()));
-        manager.register(old.clone());
+        let service = Arc::new(CatalogService::new(TileCache::new(8, None, None).unwrap()));
+        let mut update = service.catalog().update();
+        update.put(old.clone()).unwrap();
+        service.catalog().publish(update).unwrap();
+        let stack = TileStack::builder(service.clone()).build();
         let coord = TileCoord { z: 0, x: 0, y: 0 };
-        let before = manager.get_tile("stable", coord, None).await.unwrap().data;
+        let target = ReadTarget::new("stable", "public");
+        let before = stack
+            .read(target.at(coord))
+            .await
+            .unwrap()
+            .tile()
+            .unwrap()
+            .data
+            .clone();
         let replacement = fixture_with_color([255, 0, 0]);
         replacement.persist(first.path()).unwrap();
         assert_eq!(old.content_version(), version);
         let uncached = TileCoord { z: 1, x: 0, y: 1 };
         assert!(matches!(
-            manager.get_tile("stable", uncached, None).await,
-            Err(MaptileError::SourceUnavailable(_))
+            stack.read(target.at(uncached)).await,
+            Err(MaptileError::VersionChanged(_))
         ));
         let new = Arc::new(MbtilesSource::open(cfg).await.unwrap());
         assert_ne!(new.content_version(), version);
         let expected = new.get_tile(coord, None).await.unwrap().data;
         assert_ne!(before, expected);
-        manager.register(new);
+        let mut update = service.catalog().update();
+        update.put(new).unwrap();
+        service.catalog().publish(update).unwrap();
         assert_eq!(
-            manager.get_tile("stable", coord, None).await.unwrap().data,
+            stack
+                .read(target.at(coord))
+                .await
+                .unwrap()
+                .tile()
+                .unwrap()
+                .data
+                .clone(),
             expected
         );
     }
@@ -287,12 +432,7 @@ mod mbtiles {
         std::env::set_current_dir(other_dir.path()).unwrap();
         assert_eq!(source.get_tile(coord, None).await.unwrap().data, expected);
         assert_eq!(
-            source
-                .clone_source()
-                .get_tile(coord, None)
-                .await
-                .unwrap()
-                .data,
+            source.clone().get_tile(coord, None).await.unwrap().data,
             expected
         );
         writer
@@ -300,7 +440,7 @@ mod mbtiles {
             .unwrap();
         assert!(matches!(
             source.get_tile(coord, None).await,
-            Err(MaptileError::SourceUnavailable(_))
+            Err(MaptileError::VersionChanged(_))
         ));
     }
 
@@ -326,7 +466,7 @@ mod mbtiles {
         std::fs::rename(replacement, alias).unwrap();
         assert!(matches!(
             old.get_tile(coord, None).await,
-            Err(MaptileError::SourceUnavailable(_))
+            Err(MaptileError::VersionChanged(_))
         ));
         let new = MbtilesSource::open(cfg).await.unwrap();
         assert_ne!(new.get_tile(coord, None).await.unwrap().data, before);
@@ -361,7 +501,7 @@ mod mbtiles {
             .unwrap();
         assert!(matches!(
             before.get_tile(coord, None).await,
-            Err(MaptileError::SourceUnavailable(_))
+            Err(MaptileError::VersionChanged(_))
         ));
         let after = MbtilesSource::open(cfg).await.unwrap();
         assert_ne!(before.content_version(), after.content_version());
@@ -538,6 +678,126 @@ mod mbtiles {
             assert_eq!(source.tile_info().format, TileFormat::Mvt);
             assert_eq!(source.tile_info().encoding, TileEncoding::Gzip);
             assert!(!source.tilejson().other.contains_key("format"));
+        }
+
+        #[tokio::test]
+        async fn mixed_encodings_and_empty_tiles_survive_catalog_cache_hits() {
+            use maptile_core::{
+                cache::TileCache,
+                control::CatalogService,
+                service::{ReadTarget, TileOutcome, TileStack},
+            };
+            use std::sync::Arc;
+
+            let mvt = b"\x1a\x0c\x0a\x05roads\x28\x80\x20\x78\x02";
+            let gzip = maptile_core::transport::encode_as(mvt, TileEncoding::Gzip).unwrap();
+            let file = fixture(
+                &metadata_with("pbf"),
+                &gzip,
+                Some(r#"[{"id":"roads","fields":{}}]"#),
+            );
+            {
+                let conn = rusqlite::Connection::open(file.path()).unwrap();
+                conn.execute("INSERT INTO tiles VALUES (1, 0, 1, ?1)", [&mvt[..]])
+                    .unwrap();
+                conn.execute("INSERT INTO tiles VALUES (1, 0, 0, X'')", [])
+                    .unwrap();
+            }
+            let source = Arc::new(open_fixture(&file).await.unwrap());
+            let engine = Arc::new(CatalogService::new(TileCache::new(32, None, None).unwrap()));
+            let mut update = engine.catalog().update();
+            update.put(source.clone()).unwrap();
+            engine.catalog().publish(update).unwrap();
+            let stack = TileStack::builder(engine).build();
+            let target = ReadTarget::new("strict", "public");
+
+            for (coord, encoding, bytes) in [
+                (
+                    TileCoord { z: 0, x: 0, y: 0 },
+                    TileEncoding::Gzip,
+                    gzip.as_ref(),
+                ),
+                (
+                    TileCoord { z: 1, x: 0, y: 0 },
+                    TileEncoding::Uncompressed,
+                    &mvt[..],
+                ),
+                (
+                    TileCoord { z: 1, x: 0, y: 1 },
+                    TileEncoding::Uncompressed,
+                    &[][..],
+                ),
+            ] {
+                let direct = source.get_tile(coord, None).await.unwrap();
+                assert_eq!(direct.data, bytes);
+                assert_eq!(direct.info.encoding, encoding);
+                for _ in 0..2 {
+                    let outcome = stack.read(target.at(coord)).await.unwrap();
+                    let cached = outcome.tile().unwrap();
+                    assert_eq!(cached.data, direct.data);
+                    assert_eq!(cached.info, direct.info);
+                }
+            }
+            assert!(matches!(
+                stack
+                    .read(target.at(TileCoord { z: 1, x: 1, y: 1 }))
+                    .await
+                    .unwrap(),
+                TileOutcome::NoTile
+            ));
+        }
+
+        #[tokio::test]
+        async fn decoded_and_stored_payloads_obey_the_tile_limit() {
+            use maptile_core::transport::MAX_DECODED_TILE_BYTES;
+            use std::io::Read;
+
+            let file = fixture(
+                &metadata_with("pbf"),
+                &[],
+                Some(r#"[{"id":"roads","fields":{}}]"#),
+            );
+            {
+                let conn = rusqlite::Connection::open(file.path()).unwrap();
+                let length = MAX_DECODED_TILE_BYTES + 1;
+                conn.execute("INSERT INTO tiles VALUES (1, 0, 1, zeroblob(?1))", [length])
+                    .unwrap();
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                std::io::copy(&mut std::io::repeat(0).take(length as u64), &mut encoder).unwrap();
+                conn.execute(
+                    "INSERT INTO tiles VALUES (1, 0, 0, ?1)",
+                    [encoder.finish().unwrap()],
+                )
+                .unwrap();
+                conn.execute("INSERT INTO tiles VALUES (1, 1, 0, 'not a BLOB')", [])
+                    .unwrap();
+            }
+            let source = open_fixture(&file).await.unwrap();
+            assert!(
+                source
+                    .get_tile(TileCoord { z: 0, x: 0, y: 0 }, None)
+                    .await
+                    .unwrap()
+                    .data
+                    .is_empty()
+            );
+            for y in [0, 1] {
+                let error = source
+                    .get_tile(TileCoord { z: 1, x: 0, y }, None)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(
+                    error,
+                    MaptileError::PayloadTooLarge {
+                        limit: MAX_DECODED_TILE_BYTES
+                    }
+                ));
+            }
+            assert!(matches!(
+                source.get_tile(TileCoord { z: 1, x: 1, y: 1 }, None).await,
+                Err(MaptileError::InvalidMetadata(_))
+            ));
         }
 
         #[tokio::test]

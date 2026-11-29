@@ -168,8 +168,13 @@ async fn supports_url_query_reflects_signature() {
 }
 
 #[tokio::test]
-async fn same_id_replacement_caches_the_new_function_generation() {
-    use maptile_core::{cache::TileCache, sources::manager::SourceManager};
+async fn function_edits_and_same_id_replacement_are_visible() {
+    use maptile_core::{
+        cache::TileCache,
+        control::CatalogService,
+        service::{ReadTarget, TileStack},
+        sources::mvt,
+    };
 
     let Some(dsn) = common::postgres::pg_dsn() else {
         return;
@@ -198,25 +203,61 @@ async fn same_id_replacement_caches_the_new_function_generation() {
         bounds: None,
         cache_zoom: None,
     };
-    let old = Arc::new(
-        PostgresFunctionSource::open(pool.clone(), cfg.clone())
-            .await
-            .unwrap(),
-    );
-    let manager = SourceManager::new().with_cache(Arc::new(TileCache::new(8, None, None).unwrap()));
-    let coord = TileCoord { z: 0, x: 0, y: 0 };
-    manager.register(old.clone());
-    let before = manager.get_tile("same", coord, None).await.unwrap().data;
-    cfg.function = "jsonb_tiles".into();
-    let new = Arc::new(PostgresFunctionSource::open(pool, cfg).await.unwrap());
-    assert_ne!(old.content_version(), new.content_version());
-    assert_eq!(new.content_version(), new.clone_source().content_version());
-    let expected = new.get_tile(coord, None).await.unwrap().data;
-    assert_ne!(before, expected);
-    manager.register(new);
+    let old = PostgresFunctionSource::open(pool.clone(), cfg.clone())
+        .await
+        .unwrap();
+    let engine = Arc::new(CatalogService::new(TileCache::new(8, None, None).unwrap()));
+    let stack = TileStack::builder(engine.clone()).build();
+    let mut update = engine.catalog().update();
+    update.put(Arc::new(old)).unwrap();
+    engine.catalog().publish(update).unwrap();
+    let before_snapshot = engine.catalog().snapshot();
+    let before_revision = before_snapshot.describe("same").unwrap().revision;
+    let request = ReadTarget::new("same", "public").at(TileCoord { z: 0, x: 0, y: 0 });
+    let before = stack.read(request).await.unwrap();
     assert_eq!(
-        manager.get_tile("same", coord, None).await.unwrap().data,
-        expected
+        mvt::decode(&before.tile().unwrap().data).unwrap().layers[0].name,
+        "demo"
+    );
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            r#"
+        CREATE OR REPLACE FUNCTION "{}".basic(z integer, x integer, y integer)
+        RETURNS bytea LANGUAGE sql AS $$ SELECT ''::bytea $$;
+    "#,
+            guard.name
+        ))
+        .await
+        .unwrap();
+    assert!(
+        stack
+            .read(request)
+            .await
+            .unwrap()
+            .tile()
+            .unwrap()
+            .data
+            .is_empty()
+    );
+
+    cfg.function = "jsonb_tiles".into();
+    let new = PostgresFunctionSource::open(pool, cfg).await.unwrap();
+    let mut update = engine.catalog().update();
+    update.put(Arc::new(new)).unwrap();
+    engine.catalog().publish(update).unwrap();
+    let after_snapshot = engine.catalog().snapshot();
+    let after = after_snapshot.describe("same").unwrap();
+    assert_ne!(after.revision, before_revision);
+    assert!(after.capabilities.url_query);
+    let replacement = stack.read(request).await.unwrap();
+    assert_eq!(
+        mvt::decode(&replacement.tile().unwrap().data)
+            .unwrap()
+            .layers[0]
+            .name,
+        "default"
     );
 }
 
@@ -408,7 +449,7 @@ async fn null_bytea_means_missing_but_empty_bytea_is_valid() {
 }
 
 #[tokio::test]
-async fn clone_source_shares_pool() {
+async fn cloned_function_source_serves_same_tile_and_revision() {
     let dsn = match common::postgres::pg_dsn() {
         Some(d) => d,
         None => return,
@@ -433,7 +474,7 @@ async fn clone_source_shares_pool() {
     .await
     .unwrap();
 
-    let clone = src.clone_source();
+    let clone = src.clone();
     let r1 = src
         .get_tile(TileCoord { z: 0, x: 0, y: 0 }, None)
         .await
@@ -443,55 +484,20 @@ async fn clone_source_shares_pool() {
         .await
         .unwrap();
     assert!(!r1.data.is_empty());
-    assert!(!r2.data.is_empty());
-}
-
-#[tokio::test]
-async fn tile_etag_round_trip() {
-    use maptile_core::sources::TileEtagResponse;
-
-    let dsn = match common::postgres::pg_dsn() {
-        Some(d) => d,
-        None => return,
-    };
-    let guard = common::postgres::SchemaGuard::create(&dsn).await;
-    install_basic_function(&dsn, &guard.name, "tiles").await;
-
-    let pool = make_pool(&dsn).await;
-    let src = PostgresFunctionSource::open(
-        pool,
-        PostgresFunctionConfig {
-            id: "demo".into(),
-            schema: guard.name.clone(),
-            function: "tiles".into(),
-            description: None,
-            minzoom: None,
-            maxzoom: None,
-            bounds: None,
-            cache_zoom: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    let fresh = src
-        .get_tile_with_etag(TileCoord { z: 0, x: 0, y: 0 }, None, None)
-        .await
-        .unwrap();
-    let etag = match &fresh {
-        TileEtagResponse::Fresh { etag, .. } => etag.clone(),
-        TileEtagResponse::NotModified => panic!("expected Fresh on first request"),
-    };
-
-    let again = src
-        .get_tile_with_etag(TileCoord { z: 0, x: 0, y: 0 }, None, Some(&etag))
-        .await
-        .unwrap();
-    assert!(matches!(again, TileEtagResponse::NotModified));
+    assert_eq!(r1.data, r2.data);
+    assert_eq!(src.content_version(), clone.content_version());
 }
 
 #[tokio::test]
 async fn batch_keeps_null_empty_order_and_resumes_its_byte_prefix() {
+    use maptile_core::{
+        cache::TileCache,
+        control::CatalogService,
+        error::MaptileError,
+        service::{ReadTarget, TileOutcome, TileStack},
+        transport::MAX_DECODED_TILE_BYTES,
+    };
+
     let Some(dsn) = common::postgres::pg_dsn() else {
         return;
     };
@@ -499,28 +505,31 @@ async fn batch_keeps_null_empty_order_and_resumes_its_byte_prefix() {
     let pool = make_pool(&dsn).await;
     pool.get().await.unwrap().batch_execute(&format!(r#"
       CREATE FUNCTION "{s}".batch_tiles(z integer,x integer,y integer) RETURNS bytea LANGUAGE sql AS $$
-      SELECT CASE WHEN x=0 THEN NULL::bytea WHEN x=1 THEN ''::bytea ELSE
+      SELECT CASE WHEN x=0 THEN NULL::bytea WHEN x=1 THEN ''::bytea
+        WHEN x=3 AND y=1 THEN repeat('x', {MAX_DECODED_TILE_BYTES} + 1)::bytea ELSE
         (SELECT ST_AsMVT(tile,'points',4096,'geom','id') FROM (
           SELECT ST_AsMVTGeom(ST_Centroid(ST_TileEnvelope(z,x,y)),ST_TileEnvelope(z,x,y),4096,64,true) AS geom,
           (x*10+y)::bigint AS id,repeat('x',5*1024*1024) AS payload
         ) AS tile) END
       $$;
     "#,s=guard.name)).await.unwrap();
-    let source = PostgresFunctionSource::open(
-        pool,
-        PostgresFunctionConfig {
-            id: "batch-function".into(),
-            schema: guard.name.clone(),
-            function: "batch_tiles".into(),
-            description: None,
-            minzoom: None,
-            maxzoom: None,
-            bounds: None,
-            cache_zoom: None,
-        },
-    )
-    .await
-    .unwrap();
+    let source = Arc::new(
+        PostgresFunctionSource::open(
+            pool,
+            PostgresFunctionConfig {
+                id: "batch-function".into(),
+                schema: guard.name.clone(),
+                function: "batch_tiles".into(),
+                description: None,
+                minzoom: None,
+                maxzoom: None,
+                bounds: None,
+                cache_zoom: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
     let coords = [
         TileCoord { z: 2, x: 2, y: 0 },
         TileCoord { z: 2, x: 0, y: 0 },
@@ -552,6 +561,51 @@ async fn batch_keeps_null_empty_order_and_resumes_its_byte_prefix() {
             .await
             .is_err()
     );
+
+    let oversized = TileCoord { z: 2, x: 3, y: 1 };
+    for error in [
+        source.get_tile(oversized, None).await.unwrap_err(),
+        source
+            .read_tile_batch(&[oversized], None)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(
+            error,
+            MaptileError::PayloadTooLarge {
+                limit: MAX_DECODED_TILE_BYTES
+            }
+        ));
+    }
+
+    let engine = Arc::new(CatalogService::new(TileCache::new(4, None, None).unwrap()));
+    let mut update = engine.catalog().update();
+    update.put(source).unwrap();
+    engine.catalog().publish(update).unwrap();
+    let stack = TileStack::builder(engine).build();
+    let target = ReadTarget::new("batch-function", "public");
+    let page = stack.read_batch(target, &coords).await.unwrap();
+    assert_eq!(page.consumed, 4);
+    assert!(
+        page.tiles[0]
+            .tile()
+            .is_some_and(|tile| !tile.data.is_empty())
+    );
+    assert!(matches!(page.tiles[1], TileOutcome::NoTile));
+    assert!(
+        page.tiles[2]
+            .tile()
+            .is_some_and(|tile| tile.data.is_empty())
+    );
+    assert!(
+        page.tiles[3]
+            .tile()
+            .is_some_and(|tile| !tile.data.is_empty())
+    );
+    assert!(matches!(
+        stack.begin_export(target),
+        Err(MaptileError::Unsupported(_))
+    ));
 }
 
 #[tokio::test]
@@ -583,6 +637,122 @@ async fn invalid_requests_are_rejected_before_function_sql() {
         .await
         .unwrap();
         common::postgres::assert_invalid_tile_requests(&source, None).await;
+    }
+}
+
+#[tokio::test]
+async fn catalog_revocation_waits_for_cancelled_postgres_statements() {
+    use common::postgres::{CANCELLATION_WATCHDOG, CancellationGate};
+    use maptile_core::{
+        cache::TileCache,
+        control::CatalogService,
+        error::MaptileError,
+        service::{ReadTarget, TileStack},
+    };
+    use tokio::time::{Instant, timeout};
+
+    let Some(dsn) = common::postgres::pg_dsn() else {
+        return;
+    };
+    let guard = common::postgres::SchemaGuard::create(&dsn).await;
+    let monitor_pool = make_pool(&dsn).await;
+    let monitor = monitor_pool.get().await.unwrap();
+    let mut gate_owner = monitor_pool.get().await.unwrap();
+    let mut gate = CancellationGate::start(&monitor, &dsn).await;
+    let pool = make_pool(&gate.dsn).await;
+    monitor
+        .batch_execute(&format!(
+            r#"
+        CREATE FUNCTION "{schema}".hold_for_revocation(z integer, x integer, y integer)
+        RETURNS bytea LANGUAGE plpgsql AS $$
+        BEGIN
+            IF x = 0 THEN
+                PERFORM pg_advisory_xact_lock({lock_key}, 1);
+            END IF;
+            RETURN ''::bytea;
+        END $$;
+    "#,
+            schema = guard.name,
+            lock_key = gate.lock_key,
+        ))
+        .await
+        .unwrap();
+    let catalog = Arc::new(CatalogService::new(TileCache::new(4, None, None).unwrap()));
+    let stack = TileStack::builder(Arc::clone(&catalog)).build();
+    for (id, batch) in [("single", false), ("batch", true)] {
+        let config = PostgresFunctionConfig {
+            id: id.into(),
+            schema: guard.name.clone(),
+            function: "hold_for_revocation".into(),
+            description: None,
+            minzoom: None,
+            maxzoom: None,
+            bounds: None,
+            cache_zoom: None,
+        };
+        let source = PostgresFunctionSource::open(pool.clone(), config.clone())
+            .await
+            .unwrap();
+        let live = PostgresFunctionSource::open(
+            pool.clone(),
+            PostgresFunctionConfig {
+                id: "unrelated".into(),
+                ..config
+            },
+        )
+        .await
+        .unwrap();
+        let mut update = catalog.catalog().update();
+        update.put(Arc::new(source)).unwrap();
+        update.put(Arc::new(live)).unwrap();
+        catalog.catalog().publish(update).unwrap();
+        let observed = catalog.catalog().snapshot();
+        let locks = gate.hold(&mut gate_owner).await;
+
+        let job = tokio::spawn({
+            let stack = stack.clone();
+            async move {
+                let coord = TileCoord { z: 1, x: 0, y: 0 };
+                let target = ReadTarget::new(id, "public");
+                if batch {
+                    stack.read_batch(target, &[coord]).await.map(|_| ())
+                } else {
+                    stack.read(target.at(coord)).await.map(|_| ())
+                }
+            }
+        });
+        let pid = gate.wait_for_query().await;
+        let mut drain = Box::pin(catalog.catalog().revoke(
+            &observed,
+            id,
+            Instant::now() + CANCELLATION_WATCHDOG,
+        ));
+        assert!(futures_util::poll!(drain.as_mut()).is_pending());
+        let release = gate.pause_cancellation(pid).await;
+        assert!(matches!(
+            timeout(CANCELLATION_WATCHDOG, job).await.unwrap().unwrap(),
+            Err(MaptileError::Cancelled)
+        ));
+        assert!(futures_util::poll!(drain.as_mut()).is_pending());
+        assert!(matches!(
+            catalog
+                .catalog()
+                .revoke(&observed, id, Instant::now())
+                .await,
+            Err(MaptileError::Deadline)
+        ));
+        let unrelated = ReadTarget::new("unrelated", "public").at(TileCoord { z: 1, x: 1, y: 0 });
+        assert!(
+            timeout(CANCELLATION_WATCHDOG, stack.read(unrelated))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+
+        release.send(()).unwrap();
+        drain.await.unwrap();
+        gate.assert_inactive(pid).await;
+        locks.commit().await.unwrap();
     }
 }
 

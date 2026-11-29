@@ -9,10 +9,12 @@ use moka::future::Cache;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::OnceCell;
 
 use super::{ContentVersion, StyleHash};
 use crate::error::{MaptileError, MaptileResult};
 use crate::sources::TileResponse;
+use crate::transport::{self, MAX_DECODED_TILE_BYTES};
 
 /// Cache key: uniquely identifies a tile across all sources.
 ///
@@ -53,7 +55,37 @@ impl TileCacheKey {
 /// Byte-weighted, TTL-evicting tile cache.
 #[derive(Clone)]
 pub struct TileCache {
-    cache: Cache<TileCacheKey, TileResponse>,
+    cache: Cache<TileCacheKey, CachedTile>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CachedTile {
+    tile: TileResponse,
+    compression_check: Option<Arc<OnceCell<()>>>,
+}
+
+impl CachedTile {
+    fn new(mut tile: TileResponse, decoded_size_validated: bool) -> Self {
+        // A small slice may retain an entire archive or oversized Vec.
+        tile.data = bytes::Bytes::copy_from_slice(&tile.data);
+        let compression_check =
+            (!decoded_size_validated && tile.info.encoding.is_encoded()).then(Arc::default);
+        Self {
+            tile,
+            compression_check,
+        }
+    }
+
+    pub(crate) async fn into_validated(self) -> MaptileResult<TileResponse> {
+        if let Some(check) = self.compression_check {
+            check
+                .get_or_try_init(|| transport::validate_tile_payload(&self.tile))
+                .await?;
+        } else {
+            transport::check_decoded_size(self.tile.data.len(), MAX_DECODED_TILE_BYTES)?;
+        }
+        Ok(self.tile)
+    }
 }
 
 impl TileCache {
@@ -82,14 +114,20 @@ impl TileCache {
         let mut builder = Cache::builder()
             .name("tile_cache")
             .max_capacity(max_bytes)
-            .weigher(|k: &TileCacheKey, v: &TileResponse| -> u32 {
+            .weigher(|k: &TileCacheKey, v: &CachedTile| -> u32 {
+                // The Arc allocation also contains its strong and weak counters.
+                let compression_check = v.compression_check.as_ref().map_or(0, |_| {
+                    std::mem::size_of::<([std::sync::atomic::AtomicUsize; 2], OnceCell<()>)>()
+                });
                 // Account for key/value storage, source id, and cache bookkeeping
                 // even when a tile has an empty payload.
-                v.data
+                v.tile
+                    .data
                     .len()
                     .saturating_add(k.source_id.len())
                     .saturating_add(std::mem::size_of::<TileCacheKey>())
-                    .saturating_add(std::mem::size_of::<TileResponse>())
+                    .saturating_add(std::mem::size_of::<CachedTile>())
+                    .saturating_add(compression_check)
                     .saturating_add(128)
                     .try_into()
                     .unwrap_or(u32::MAX)
@@ -108,13 +146,24 @@ impl TileCache {
 
     /// Look up a tile. Returns `None` on miss or after TTL expiry.
     pub async fn get(&self, key: &TileCacheKey) -> Option<TileResponse> {
+        self.cache.get(key).await.map(|value| value.tile)
+    }
+
+    pub(crate) async fn lookup(&self, key: &TileCacheKey, record_miss: bool) -> Option<CachedTile> {
+        // Keep one-off export misses out of the cache's frequency estimate.
+        if !record_miss && !self.cache.contains_key(key) {
+            return None;
+        }
         self.cache.get(key).await
     }
 
     /// Insert a tile. Eviction happens asynchronously in the background.
-    pub async fn insert(&self, key: TileCacheKey, mut value: TileResponse) {
-        value.data = bytes::Bytes::copy_from_slice(&value.data);
-        self.cache.insert(key, value).await;
+    pub async fn insert(&self, key: TileCacheKey, value: TileResponse) {
+        self.cache.insert(key, CachedTile::new(value, false)).await;
+    }
+
+    pub(crate) async fn insert_validated(&self, key: TileCacheKey, value: TileResponse) {
+        self.cache.insert(key, CachedTile::new(value, true)).await;
     }
 
     /// Cache-coordinated read-or-compute. Multiple concurrent waiters
@@ -125,6 +174,7 @@ impl TileCache {
     /// error reference. Caller is responsible for converting `Arc<E>`
     /// to its own error type if needed.
     #[tracing::instrument(
+        name = "get_or_insert",
         level = "debug",
         skip_all,
         fields(
@@ -150,28 +200,13 @@ impl TileCache {
         let entry = self
             .cache
             .entry(key)
-            .or_try_insert_with(async move {
-                let mut tile = compute().await?;
-                // A small slice may retain an entire archive or oversized Vec.
-                // Cache allocations must match the visible payload we weigh.
-                tile.data = bytes::Bytes::copy_from_slice(&tile.data);
-                Ok::<_, E>(tile)
-            })
+            .or_try_insert_with(async move { Ok::<_, E>(CachedTile::new(compute().await?, false)) })
             .await?;
 
         #[cfg(feature = "metrics")]
-        {
-            let result_label = if entry.is_fresh() { "miss" } else { "hit" };
-            let zoom_label = crate::metrics::ZOOM_LABELS
-                .get(zoom as usize)
-                .copied()
-                .unwrap_or("other");
-            crate::metrics::TILE_CACHE_REQUESTS_TOTAL
-                .with_label_values(&["tile", result_label, zoom_label])
-                .inc();
-        }
+        crate::metrics::record_tile_cache_lookup(zoom, !entry.is_fresh());
 
-        Ok(entry.into_value())
+        Ok(entry.into_value().tile)
     }
 
     /// Invalidate all entries. Eviction is eventually consistent.

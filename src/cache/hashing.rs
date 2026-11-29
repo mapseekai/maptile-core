@@ -4,7 +4,7 @@
 
 /// Bump to invalidate every cache entry across the system. Embedded into
 /// every hash input below and every cold-cache object metadata header.
-pub const CACHE_SCHEMA_VERSION: u16 = 3;
+pub const CACHE_SCHEMA_VERSION: u16 = 4;
 
 /// Full 256-bit canonical style identity.
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
@@ -78,8 +78,10 @@ impl ContentVersion {
         Self(*h.as_bytes())
     }
 
-    /// Isolate the caches of independently opened sources with unknown data revisions.
-    pub(crate) fn new_generation() -> Self {
+    /// Create a revision for one open source when no durable data version is available.
+    /// Store it on the source so each read and clone uses the same revision.
+    #[must_use]
+    pub fn new_generation() -> Self {
         Self::from_input(uuid::Uuid::new_v4().as_bytes())
     }
 

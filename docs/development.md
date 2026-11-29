@@ -16,16 +16,18 @@ cargo --version
 
 | 构建组合 | 环境要求 | 使用说明 |
 | --- | --- | --- |
-| 默认 | Rust、平台链接器与 C 编译工具 | 构建默认数据源和基础组件 |
+| 默认 | Rust、平台链接器与 C 编译工具 | 构建目录、默认读取栈和基础组件 |
 | `geoparquet` / `duckdb` | C/C++ 工具链 | 编译 bundled DuckDB；几何查询准备相应扩展 |
 | `local-vector` | `geoparquet` 的环境与 Spatial 扩展 | 使用扩展自带的矢量驱动 |
 | `agtiff` / `stac` | PROJ 及匹配的运行时坐标数据 | 当前 `proj-sys` 构建要求系统 PROJ ≥9.6.2，或由 CMake 构建随包源码 |
-| `raster` | GDAL、对应开发库及 PROJ | 提供 GDAL 相关栅格路径 |
+| `raster` | GDAL 3.4 至 3.12、配套头文件及 PROJ | macOS CI 使用 GDAL 3.12，Ubuntu 24.04 使用发行版的 GDAL |
 | `render`，macOS | C/C++、CMake、Ninja、Xcode Command Line Tools | 使用 Metal 后端 |
 | `render`，Linux | C/C++、CMake、Ninja及 Vulkan 构建和运行环境 | 使用默认 Vulkan 后端 |
 | `render-opengl` | Linux 的 C/C++、CMake、Ninja及 OpenGL 构建和运行环境 | 使用 OpenGL 变体 |
 
 依赖解析版本记录在 [Cargo.lock](../Cargo.lock)。PROJ 的版本探测和源码回退逻辑由锁定版本的 `proj-sys` 构建脚本执行；运行时同时提供匹配的 PROJ 数据目录。
+
+使用 macOS 上的 GDAL 3.12 时，请让 `GDAL_HOME` 和 `PKG_CONFIG_PATH` 指向同一安装。运行 `pkg-config --modversion gdal` 确认版本。GDAL 3.13 更改了字节类型名及栅格 I/O 参数结构，当前正式版 Rust `gdal 0.19` 无法用其头文件编译。升级 Rust 绑定前，`raster` 请使用上表的原生版本。
 
 ## 常规检查
 
@@ -40,10 +42,12 @@ bash scripts/ci/maptile-render-cargo_test.sh
 git diff --check
 ```
 
+公开 API 的测试归入 `tests/` 下已有的集成测试文件。需要访问模块私有实现的成组用例也放在 `tests/` 下，按源码目录和模块名命名，由对应模块在 `#[cfg(test)]` 下引入。运行这类用例时选择 `--lib` 和相应的 feature，例如 `cargo test --locked --features postgres --lib sources::postgres::table`。
+
 新增的入门示例可独立运行：
 
 ```sh
-cargo run --locked --example read_pmtiles
+cargo run --locked --features pmtiles --example read_pmtiles
 ```
 
 `cargo doc` 的结果位于 `target/doc/maptile_core/index.html`。加上 `--open` 可在本地浏览。开发约定与测试组织方式见 [AGENTS.md](../AGENTS.md)。
@@ -58,7 +62,7 @@ cargo run --locked --example read_pmtiles
 | GDAL 与 STAC 编译 | `cargo check --locked --all-targets --features raster,stac` | GDAL、PROJ 与开发库 |
 | 渲染脚本行为 | `bash scripts/ci/maptile-render-cargo_test.sh` | Bash 与 Git |
 
-GeoParquet 扩展的安装、校验和运行示例见[GeoParquet 与本地矢量](geoparquet.md)。CI 的 `geoparquet` 检查组启用 `local-vector`，覆盖 GeoParquet 与本地矢量路径。
+GeoParquet 扩展的安装、校验和运行示例见[GeoParquet 与本地矢量](geoparquet.md)。CI 的 `duckdb` 检查组启用同名 feature，覆盖 GeoParquet 与本地矢量路径。
 
 记录验证结果时，同时记录实际 feature 组合和外部环境。编译检查、单元测试、数据库集成与原生图形运行分别验证不同层面的行为。
 
@@ -67,7 +71,7 @@ GeoParquet 扩展的安装、校验和运行示例见[GeoParquet 与本地矢量
 为测试准备独立的 PostGIS 数据库，将 `DATABASE_URL` 设置为该库的连接串，再运行对应集成目标：
 
 ```sh
-cargo test --locked --test postgres_pool --test postgres_table --test postgres_function
+cargo test --locked --features postgres --test postgres_pool --test postgres_table --test postgres_function
 ```
 
 这些测试会创建测试表或函数，应使用专用测试库。测试辅助代码在缺少连接配置时会提前返回，因此数据库验证记录应包含实际连接环境。仓库 CI 使用独立 PostGIS 服务，配置见 [ci.yml](../.github/workflows/ci.yml)，测试入口见 [`tests/common/postgres.rs`](../tests/common/postgres.rs)。
@@ -75,7 +79,7 @@ cargo test --locked --test postgres_pool --test postgres_table --test postgres_f
 连接竞争微基准可以单独运行：
 
 ```sh
-cargo test --locked --test postgres_table \
+cargo test --locked --features postgres --test postgres_table \
   registration_under_tile_load -- --ignored --nocapture
 ```
 
@@ -91,7 +95,7 @@ cargo test --locked --test postgres_table \
 
 ```sh
 CARGO_BUILD_JOBS=2 cargo test --locked --features render \
-  --test render_native -- --test-threads=1
+  --lib --test render_native -- --test-threads=1
 ```
 
 独立应用可直接引用完整仓库检出：
@@ -153,3 +157,5 @@ archive 和 headers 必须来自上述同一 Native revision、目标架构及�
 公共接口、feature 或配置行为发生变化时，同步修改对应指南、Rustdoc 和示例。入口 README 保持项目定位、快速接入与导航；配置字段和执行约定放在其所属专题中。
 
 提交前检查 Markdown 相对链接、Rustdoc 链接、代码示例和声明的 feature 条件，并按本次修改涉及的路径运行验证。历史版本与迁移事实保存在 [CHANGELOG.md](CHANGELOG.md)，项目提取记录保存在 [EXTRACTION.md](EXTRACTION.md)。
+
+固定 PMTiles 归档的 HTTP 冷暖读结果、逐次 p95 和峰值 RSS 见[可复现的基准记录](catalog-stack-benchmark.md)。

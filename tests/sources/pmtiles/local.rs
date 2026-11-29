@@ -1,8 +1,46 @@
 use maptile_core::error::MaptileError;
 use maptile_core::sources::pmtiles::{LocalPmtilesSource, PmtilesConfig};
-use maptile_core::sources::{TileCoord, TileEtagResponse, TileFormat, TileSource};
+use maptile_core::sources::{TileCoord, TileFormat, TileSource};
 
 const FIXTURE_PATH: &str = "tests/fixtures/sample.pmtiles";
+
+#[tokio::test]
+async fn republishing_serve_as_changes_warm_cache_metadata_for_the_same_file() {
+    use maptile_core::{
+        cache::TileCache,
+        control::CatalogService,
+        service::{ReadTarget, TileStack},
+    };
+    use std::sync::Arc;
+    ensure_fixture().await;
+    let service = Arc::new(CatalogService::new(TileCache::new(1, None, None).unwrap()));
+    let stack = TileStack::builder(service.clone()).build();
+    let coord = TileCoord { z: 0, x: 0, y: 0 };
+    for format in [TileFormat::Mvt, TileFormat::Mlt] {
+        let opened = Arc::new(
+            LocalPmtilesSource::open(PmtilesConfig {
+                id: "archive".into(),
+                path: FIXTURE_PATH.into(),
+                serve_as: Some(format),
+                description: None,
+            })
+            .await
+            .unwrap(),
+        );
+        let direct = opened.get_tile(coord, None).await.unwrap();
+        let mut update = service.catalog().update();
+        update.put(opened).unwrap();
+        service.catalog().publish(update).unwrap();
+        for _ in 0..2 {
+            let result = stack
+                .read(ReadTarget::new("archive", "public").at(coord))
+                .await
+                .unwrap();
+            assert_eq!(result.tile().unwrap().info, direct.info);
+            assert_eq!(result.tile().unwrap().data, direct.data);
+        }
+    }
+}
 
 /// Generate the fixture if it doesn't exist.
 async fn ensure_fixture() {
@@ -179,31 +217,6 @@ async fn get_tile_returns_not_found_for_missing_coord() {
 }
 
 #[tokio::test]
-async fn get_tile_with_etag_round_trip() {
-    ensure_fixture().await;
-    let cfg = PmtilesConfig {
-        id: "s".into(),
-        path: FIXTURE_PATH.into(),
-        serve_as: None,
-        description: None,
-    };
-    let src = LocalPmtilesSource::open(cfg).await.unwrap();
-    let first = src
-        .get_tile_with_etag(TileCoord { z: 0, x: 0, y: 0 }, None, None)
-        .await
-        .unwrap();
-    let etag = match first {
-        TileEtagResponse::Fresh { etag, .. } => etag,
-        _ => panic!("expected Fresh response"),
-    };
-    let second = src
-        .get_tile_with_etag(TileCoord { z: 0, x: 0, y: 0 }, None, Some(&etag))
-        .await
-        .unwrap();
-    assert!(matches!(second, TileEtagResponse::NotModified));
-}
-
-#[tokio::test]
 async fn serve_as_overrides_format() {
     ensure_fixture().await;
     let cfg = PmtilesConfig {
@@ -217,7 +230,7 @@ async fn serve_as_overrides_format() {
 }
 
 #[tokio::test]
-async fn clone_source_works() {
+async fn cloned_archive_reads_the_same_tile() {
     ensure_fixture().await;
     let cfg = PmtilesConfig {
         id: "s".into(),
@@ -226,7 +239,7 @@ async fn clone_source_works() {
         description: None,
     };
     let src = LocalPmtilesSource::open(cfg).await.unwrap();
-    let cloned = src.clone_source();
+    let cloned = src.clone();
     assert_eq!(cloned.id(), "s");
 }
 

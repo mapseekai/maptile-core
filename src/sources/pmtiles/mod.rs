@@ -22,7 +22,7 @@ pub use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileCoord, Ti
 use crate::cache::ContentVersion;
 use crate::error::{MaptileError, MaptileResult};
 use crate::sources::archive_inspection::{ArchiveSourceType, inspect_archive};
-use crate::sources::{TileEncoding, TileFormat, TileInfo, TileResponse};
+use crate::sources::{TileEncoding, TileFormat, TileInfo};
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -32,6 +32,17 @@ pub struct PmtilesConfig {
     pub path: String,
     pub serve_as: Option<TileFormat>,
     pub description: Option<String>,
+}
+
+fn checked_coord(xyz: crate::sources::TileCoord) -> MaptileResult<pmtiles::TileCoord> {
+    if xyz.z > 30 || xyz.x >= (1_u32 << xyz.z) || xyz.y >= (1_u32 << xyz.z) {
+        return Err(MaptileError::InvalidRequest(format!(
+            "invalid tile coordinate {}/{}/{}",
+            xyz.z, xyz.x, xyz.y
+        )));
+    }
+    pmtiles::TileCoord::new(xyz.z, xyz.x, xyz.y)
+        .map_err(|_| MaptileError::InvalidRequest("invalid tile coordinate".into()))
 }
 
 // Follow archive directory entries rather than guessing occupied coordinates.
@@ -55,7 +66,7 @@ where
     }
     let bytes = tokio::time::timeout(Duration::from_secs(5), reader.sample_tile())
         .await
-        .map_err(MaptileError::backend)??;
+        .map_err(|_| MaptileError::Deadline)??;
     set_raster_tile_size(tj, &bytes, info)
 }
 
@@ -103,15 +114,6 @@ fn archive_content_version(path: &str, validator: Option<&str>) -> ContentVersio
     hash.update(&(validator.len() as u64).to_le_bytes());
     hash.update(validator.as_bytes());
     ContentVersion::from_bytes(*hash.finalize().as_bytes())
-}
-
-/// Include both the archive identity and fetched bytes: different tiles from
-/// one archive must not share a strong HTTP validator.
-fn archive_tile_etag(version: ContentVersion, response: &TileResponse) -> String {
-    let mut hash = blake3::Hasher::new();
-    hash.update(version.to_hex().as_bytes());
-    hash.update(&response.data);
-    format!("\"{}\"", hash.finalize().to_hex())
 }
 
 async fn read_tilejson<B>(
