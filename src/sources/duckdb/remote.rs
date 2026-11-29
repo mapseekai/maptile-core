@@ -132,7 +132,7 @@ impl RemoteLocation {
     fn credential_state(&self) -> MutexGuard<'_, Credentials> {
         self.credentials
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .expect("remote credential mutex poisoned")
     }
 
     pub fn close(&self) {
@@ -195,10 +195,7 @@ impl RemoteLocation {
                 provider.clone()
             }
         };
-        let credentials = provider
-            .credentials()
-            .await
-            .map_err(|_| MaptileError::SourceUnavailable("S3 credential refresh failed".into()))?;
+        let credentials = provider.credentials().await?;
         let grant_scope = S3Scope {
             region: credentials.options.region.clone(),
             endpoint: credentials.options.endpoint.clone(),
@@ -780,5 +777,46 @@ mod tests {
         assert!(!sql.contains("PERSISTENT"));
         let error = remote_error(MaptileError::BackendMsg("url?signature=secret".into()));
         assert!(!format!("{error:?}").contains("signature"));
+    }
+
+    #[tokio::test]
+    async fn credential_refresh_preserves_structured_provider_errors() {
+        struct FailingProvider(Mutex<Option<MaptileError>>);
+
+        #[async_trait::async_trait]
+        impl GeoParquetCredentialProvider for FailingProvider {
+            async fn credentials(&self) -> MaptileResult<GeoParquetS3Credentials> {
+                Err(self.0.lock().unwrap().take().unwrap())
+            }
+        }
+
+        for (error, expected_kind, retryable) in [
+            (
+                MaptileError::Config("bad role".into()),
+                crate::error::ErrorKind::InvalidInput,
+                false,
+            ),
+            (
+                MaptileError::Cancelled,
+                crate::error::ErrorKind::Cancelled,
+                false,
+            ),
+            (
+                MaptileError::Deadline,
+                crate::error::ErrorKind::Deadline,
+                true,
+            ),
+        ] {
+            let provider = Arc::new(FailingProvider(Mutex::new(Some(error))));
+            let remote =
+                RemoteLocation::s3_with_provider("s3://bucket/data.parquet", provider).unwrap();
+            let err = remote
+                .credentials()
+                .await
+                .err()
+                .expect("expected credential refresh error");
+            assert_eq!(err.kind(), expected_kind);
+            assert_eq!(err.is_retryable(), retryable);
+        }
     }
 }

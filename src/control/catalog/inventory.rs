@@ -55,7 +55,11 @@ struct DiscoveryBuild {
 impl DiscoveryBuild {
     fn track(&mut self, driver: Arc<dyn TileDriver>) -> MaptileResult<Arc<DriverInstance>> {
         let descriptor = driver.descriptor();
-        let instance = track_driver(&mut self.slots.lock().unwrap(), driver, descriptor)?;
+        let instance = track_driver(
+            &mut self.slots.lock().expect("discovery slots mutex poisoned"),
+            driver,
+            descriptor,
+        )?;
         self.opened.push(instance.clone());
         Ok(instance)
     }

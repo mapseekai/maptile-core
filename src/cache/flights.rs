@@ -36,14 +36,13 @@ enum FlightResult {
 
 impl Drop for Flight {
     fn drop(&mut self) {
-        if let Some(table) = self.table.upgrade() {
-            let mut table = table.lock().unwrap();
-            if table
+        if let Some(table) = self.table.upgrade()
+            && let Ok(mut table) = table.lock()
+            && table
                 .get(&self.key)
                 .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), self))
-            {
-                table.remove(&self.key);
-            }
+        {
+            table.remove(&self.key);
         }
     }
 }
@@ -93,7 +92,7 @@ impl Flights {
         key: FlightKey,
         fill: impl FnOnce() -> BoxFuture<'static, MaptileResult<FlightResult>>,
     ) -> Arc<Flight> {
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.0.lock().expect("flight table mutex poisoned");
         if let Some(active) = table.get(&key).and_then(Weak::upgrade) {
             return active;
         }

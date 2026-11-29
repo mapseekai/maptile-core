@@ -62,6 +62,8 @@ DuckDB/GeoParquet 查询的中断句柄由借用连接的局部 guard 管理，�
 
 移除生产未使用的 `EffectiveStyle::style_hash`、`EffectiveStyle::canonical_style_hash`、`canonical_style_hash_from_parts`、`FilterHash`、`canonical_filter_hash` 以及 `ahash` 依赖，保留 `StyleHash`、`ContentVersion` 与 `canonical_render_hash`。同步移除无生产调用的 `RasterImage::from_gdal_buffers` 与 `raster_from_rgba`（请直接使用 `RasterImage::from_rgba8`）。
 
+`PostgresFunctionSource::open` 现在显式拒绝非禁用的遗留 `PostgresFunctionConfig::cache_zoom` 并返回 `MaptileError::Config`（传 `None` 或 `CacheZoomRange::disabled()` 仍可兼容打开），防止配置被静默忽略。
+
 ### 错误分类
 
 渲染队列入队超时改为 `CapacityExhausted`；本地样式存储对未知 ID 返回新增的 `StyleNotFound`，文件检查、读取和 JSON 解析失败返回 `StyleFile { id, path, source }`，底层 `source` 保留 `Io` / `Json`。调用方应更新原先匹配 `Render` / `Style`、直接匹配样式 `Io` / `Json` 或解析错误字符串的逻辑。

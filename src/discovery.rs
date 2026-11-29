@@ -156,7 +156,13 @@ pub async fn scan_async(root: impl Into<PathBuf>) -> MaptileResult<DiscoveryRepo
     let root = root.into();
     tokio::task::spawn_blocking(move || scan(&root))
         .await
-        .map_err(|e| MaptileError::Config(format!("discovery scan_async task failed: {e}")))?
+        .map_err(|e| {
+            if e.is_cancelled() {
+                MaptileError::Cancelled
+            } else {
+                MaptileError::backend(e)
+            }
+        })?
 }
 
 fn detect_source_kind(name: &str) -> Option<DiscoveredSourceKind> {

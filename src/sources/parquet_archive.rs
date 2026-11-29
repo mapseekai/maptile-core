@@ -236,7 +236,7 @@ fn read_tile_archive(
     let footer = file
         .get_bytes(footer_offset, 8)
         .map_err(MaptileError::backend)?;
-    let metadata_len = u32::from_le_bytes(footer[..4].try_into().unwrap()) as usize;
+    let metadata_len = parse_footer_metadata_len(&footer)?;
     if metadata_len > metadata_limit {
         return Err(MaptileError::PayloadTooLarge {
             limit: metadata_limit,
@@ -413,6 +413,15 @@ fn primitive_u32_iter(
     })
 }
 
+fn parse_footer_metadata_len(footer: &[u8]) -> MaptileResult<usize> {
+    let len_bytes: [u8; 4] = footer
+        .get(..4)
+        .filter(|_| footer.len() >= 8)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or_else(|| MaptileError::InvalidMetadata("truncated Parquet footer".into()))?;
+    Ok(u32::from_le_bytes(len_bytes) as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +482,16 @@ mod tests {
             ParquetArchiveSource::open(bounded),
             Err(MaptileError::PayloadTooLarge { limit: 5 })
         ));
+    }
+
+    #[test]
+    fn truncated_footer_returns_invalid_metadata_instead_of_panicking() {
+        for short in [&b""[..], &b"PAR1"[..], &b"\x04\0\0\0PAR"[..]] {
+            assert!(matches!(
+                parse_footer_metadata_len(short),
+                Err(MaptileError::InvalidMetadata(_))
+            ));
+        }
+        assert_eq!(parse_footer_metadata_len(b"\x10\0\0\0PAR1").unwrap(), 16);
     }
 }

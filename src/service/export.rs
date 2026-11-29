@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::{
-    ReadMode, ReadTarget, TileStack, bounded,
+    ReadMode, ReadTarget, TileStack, ValidatedTileRequest, bounded,
     engine::{check_output, render_identity},
 };
 use crate::{
@@ -166,16 +166,19 @@ impl ExportSession<'_> {
         }
         let mut tiles = Vec::with_capacity(coords.len());
         let mut bytes = 0;
+        let source_id = &self.entry.descriptor().id;
         for &coord in coords {
-            let outcome = self
-                .stack
-                .dispatch(
-                    &self.snapshot,
-                    &self.entry,
-                    self.target.at(coord),
-                    self.mode,
-                )
-                .await?;
+            let pinned = ValidatedTileRequest {
+                request: ReadTarget {
+                    source: source_id,
+                    ..self.target
+                }
+                .at(coord),
+                mode: self.mode,
+                snapshot: &self.snapshot,
+                entry: &self.entry,
+            };
+            let outcome = self.stack.read_pinned(&pinned).await?;
             bytes += outcome.tile().map_or(0, |t| t.data.len());
             tiles.push(outcome);
             if bytes >= MAX_TILE_BATCH_BYTES {

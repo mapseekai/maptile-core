@@ -175,33 +175,37 @@ impl TileStack {
             snapshot,
             entry,
         };
-        let read = async {
-            if self.layers.is_empty() {
-                return self.engine.read_canonical(&pinned).await;
-            }
-            let checked = OnceLock::new();
-            let result = TileService {
-                layers: &self.layers,
-                engine: &self.engine,
-                request: &pinned,
-                checked: &checked,
-            }
-            .read()
-            .await?;
-            // Retain the checked allocation so its pointer cannot be reused by a rewrite.
-            if !checked
-                .get()
-                .zip(result.tile())
-                .is_some_and(|(before, after)| {
-                    before.info.encoding == after.info.encoding
-                        && std::ptr::eq(before.data.as_ref(), after.data.as_ref())
-                })
-            {
-                check_output(&result).await?;
-            }
-            Ok(result)
-        };
-        bounded(request.target, entry, read).await
+        bounded(request.target, entry, self.read_pinned(&pinned)).await
+    }
+
+    pub(super) async fn read_pinned(
+        &self,
+        pinned: &ValidatedTileRequest<'_>,
+    ) -> MaptileResult<TileOutcome> {
+        if self.layers.is_empty() {
+            return self.engine.read_canonical(pinned).await;
+        }
+        let checked = OnceLock::new();
+        let result = TileService {
+            layers: &self.layers,
+            engine: &self.engine,
+            request: pinned,
+            checked: &checked,
+        }
+        .read()
+        .await?;
+        // Retain the checked allocation so its pointer cannot be reused by a rewrite.
+        if !checked
+            .get()
+            .zip(result.tile())
+            .is_some_and(|(before, after)| {
+                before.info.encoding == after.info.encoding
+                    && std::ptr::eq(before.data.as_ref(), after.data.as_ref())
+            })
+        {
+            check_output(&result).await?;
+        }
+        Ok(result)
     }
 
     /// Raw raster samples and coverage use their own query shapes and bypass tile layers and cache.

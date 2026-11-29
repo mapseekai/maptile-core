@@ -48,6 +48,26 @@ async fn opens_geotiff_and_queries_pixel_without_gdal() {
     assert_eq!(point.values, vec![73.0]);
 }
 
+#[cfg(feature = "agtiff")]
+#[tokio::test]
+async fn corrupted_local_tiff_preserves_backend_error_instead_of_config() {
+    use maptile_core::error::MaptileError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corrupt.tif");
+    std::fs::write(&path, b"not-a-valid-tiff-payload").unwrap();
+    let err = AsyncCogSource::open(cog_config(CogObjectSource::Local(
+        path.to_str().unwrap().into(),
+    )))
+    .await
+    .err()
+    .expect("corrupted local TIFF must return an error");
+    assert!(
+        !matches!(err, MaptileError::Config(_)),
+        "corrupted TIFF bytes must not be classified as Config: {err:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn cleanup_runtime_retries_after_fd_limit_is_restored() {

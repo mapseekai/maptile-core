@@ -107,6 +107,122 @@ fn unsupported(content: &str) -> MaptileError {
     ))
 }
 
+fn zigzag_decode(value: u32) -> i32 {
+    ((value >> 1) as i32) ^ (-((value & 1) as i32))
+}
+
+fn check_mvt_geometry_commands(geom_type: Option<i32>, commands: &[u32]) -> MaptileResult<()> {
+    use crate::sources::mvt::proto::GeomType;
+    let Ok(kind) = GeomType::try_from(geom_type.unwrap_or(GeomType::Unknown as i32)) else {
+        return Err(transcode_error("unknown MVT geometry type"));
+    };
+    if !matches!(
+        kind,
+        GeomType::Point | GeomType::Linestring | GeomType::Polygon
+    ) {
+        return Err(transcode_error("unsupported MVT geometry type"));
+    }
+    if commands.is_empty() {
+        return Ok(());
+    }
+
+    let mut idx = 0usize;
+    let mut has_move = false;
+    let mut cursor = Coord { x: 0i32, y: 0i32 };
+    let mut pending_ring = false;
+    let mut polygon_ring_points = 0usize;
+
+    while idx < commands.len() {
+        let header = commands[idx];
+        idx += 1;
+        let cmd_id = header & 0x7;
+        let cmd_count = usize::try_from(header >> 3)
+            .map_err(|_| transcode_error("MVT command repeat count overflows usize"))?;
+        if cmd_count == 0 {
+            return Err(transcode_error("MVT command count must be positive"));
+        }
+
+        match cmd_id {
+            1 => {
+                // MoveTo
+                if kind == GeomType::Polygon && pending_ring {
+                    return Err(transcode_error("unclosed MVT polygon ring before MoveTo"));
+                }
+                let param_len = cmd_count
+                    .checked_mul(2)
+                    .ok_or_else(|| transcode_error("MVT MoveTo parameter length overflow"))?;
+                let next_idx = idx
+                    .checked_add(param_len)
+                    .filter(|&end| end <= commands.len())
+                    .ok_or_else(|| transcode_error("truncated MVT MoveTo geometry parameters"))?;
+                for pair in commands[idx..next_idx].chunks_exact(2) {
+                    cursor.x = cursor
+                        .x
+                        .checked_add(zigzag_decode(pair[0]))
+                        .ok_or_else(|| transcode_error("MVT MoveTo X coordinate overflow"))?;
+                    cursor.y = cursor
+                        .y
+                        .checked_add(zigzag_decode(pair[1]))
+                        .ok_or_else(|| transcode_error("MVT MoveTo Y coordinate overflow"))?;
+                }
+                idx = next_idx;
+                has_move = true;
+                if kind == GeomType::Polygon {
+                    pending_ring = true;
+                    polygon_ring_points = cmd_count;
+                }
+            }
+            2 => {
+                // LineTo
+                if kind == GeomType::Point || !has_move {
+                    return Err(transcode_error("unexpected MVT LineTo command"));
+                }
+                let param_len = cmd_count
+                    .checked_mul(2)
+                    .ok_or_else(|| transcode_error("MVT LineTo parameter length overflow"))?;
+                let next_idx = idx
+                    .checked_add(param_len)
+                    .filter(|&end| end <= commands.len())
+                    .ok_or_else(|| transcode_error("truncated MVT LineTo geometry parameters"))?;
+                for pair in commands[idx..next_idx].chunks_exact(2) {
+                    cursor.x = cursor
+                        .x
+                        .checked_add(zigzag_decode(pair[0]))
+                        .ok_or_else(|| transcode_error("MVT LineTo X coordinate overflow"))?;
+                    cursor.y = cursor
+                        .y
+                        .checked_add(zigzag_decode(pair[1]))
+                        .ok_or_else(|| transcode_error("MVT LineTo Y coordinate overflow"))?;
+                }
+                idx = next_idx;
+                if kind == GeomType::Polygon {
+                    polygon_ring_points = polygon_ring_points.saturating_add(cmd_count);
+                }
+            }
+            7 => {
+                // ClosePath (0 parameters; count must be 1 on polygons)
+                if kind != GeomType::Polygon || !pending_ring || cmd_count != 1 {
+                    return Err(transcode_error("invalid MVT ClosePath command"));
+                }
+                if polygon_ring_points == 0 {
+                    return Err(transcode_error("empty MVT polygon ring before ClosePath"));
+                }
+                pending_ring = false;
+                has_move = false;
+                polygon_ring_points = 0;
+            }
+            _ => {
+                return Err(transcode_error("unknown MVT geometry command id"));
+            }
+        }
+    }
+
+    if kind == GeomType::Polygon && pending_ring {
+        return Err(transcode_error("unclosed MVT polygon ring"));
+    }
+    Ok(())
+}
+
 fn check_mvt_work(bytes: &[u8], mut remaining: usize) -> MaptileResult<()> {
     let reader = MvtReaderRef::new(bytes).map_err(transcode_error)?;
     let mut layers = HashSet::new();
@@ -126,10 +242,9 @@ fn check_mvt_work(bytes: &[u8], mut remaining: usize) -> MaptileResult<()> {
         let mut feature_keys = HashSet::new();
         for feature in layer.features() {
             feature_keys.clear();
-            charge(
-                &mut remaining,
-                feature.geometry_commands().len().saturating_mul(16),
-            )?;
+            let commands = feature.geometry_commands();
+            charge(&mut remaining, commands.len().saturating_mul(16))?;
+            check_mvt_geometry_commands(feature.geom_type_value(), commands)?;
             for property in feature.properties() {
                 let (key, value) = property.map_err(transcode_error)?;
                 if !feature_keys.insert(key) {
@@ -168,26 +283,23 @@ fn check_mvt_work(bytes: &[u8], mut remaining: usize) -> MaptileResult<()> {
 pub fn mvt_to_mlt(mvt_bytes: &[u8]) -> MaptileResult<Bytes> {
     check_decoded_size(mvt_bytes.len(), MAX_DECODED_TILE_BYTES)?;
     check_mvt_wire(mvt_bytes, CONVERSION_WORK_BYTES)?;
-    std::panic::catch_unwind(|| {
-        check_mvt_work(mvt_bytes, CONVERSION_WORK_BYTES)?;
-        let layers = mlt_core::mvt::mvt_to_tile_layers(mvt_bytes).map_err(transcode_error)?;
-        let config = EncoderConfig::from_profile(Profile::Native(Network::Cellular4G))
-            .with_tessellation(Tessellation::Off)
-            .with_spatial_morton_sort(false)
-            .with_spatial_hilbert_sort(false)
-            .with_id_sort(false);
-        let mut output = Vec::new();
-        for layer in layers {
-            let encoded = layer.encode(config).map_err(transcode_error)?;
-            check_decoded_size(
-                output.len().saturating_add(encoded.len()),
-                MAX_DECODED_TILE_BYTES,
-            )?;
-            output.extend_from_slice(&encoded);
-        }
-        Ok(Bytes::from(output))
-    })
-    .map_err(|_| transcode_error("mlt-core panicked during MVT to MLT conversion"))?
+    check_mvt_work(mvt_bytes, CONVERSION_WORK_BYTES)?;
+    let layers = mlt_core::mvt::mvt_to_tile_layers(mvt_bytes).map_err(transcode_error)?;
+    let config = EncoderConfig::from_profile(Profile::Native(Network::Cellular4G))
+        .with_tessellation(Tessellation::Off)
+        .with_spatial_morton_sort(false)
+        .with_spatial_hilbert_sort(false)
+        .with_id_sort(false);
+    let mut output = Vec::new();
+    for layer in layers {
+        let encoded = layer.encode(config).map_err(transcode_error)?;
+        check_decoded_size(
+            output.len().saturating_add(encoded.len()),
+            MAX_DECODED_TILE_BYTES,
+        )?;
+        output.extend_from_slice(&encoded);
+    }
+    Ok(Bytes::from(output))
 }
 
 /// Decode an MLT tile to MVT (protobuf) bytes.
@@ -402,6 +514,37 @@ mod tests {
             mvt_to_mlt(&input),
             Err(MaptileError::Transcode(_))
         ));
+
+        for malformed in [
+            vec![0],                         // count=0
+            vec![18, 0, 0],                  // LineTo before MoveTo on Point/LineString
+            vec![9, 0, 0, 15],               // ClosePath on Point
+            vec![12],                        // Unknown command id 4
+            vec![9, 0, 0, 18, 2, 2],         // Unclosed polygon ring (would pass linestring)
+            vec![17, u32::MAX - 1, 0, 2, 0], // Positive overflowing zigzag delta
+            vec![17, u32::MAX, 0, 1, 0],     // Negative overflowing zigzag delta
+        ] {
+            let geom_type = if malformed == [9, 0, 0, 18, 2, 2] {
+                mvt::proto::GeomType::Polygon
+            } else if malformed == [18, 0, 0] {
+                mvt::proto::GeomType::Linestring
+            } else {
+                mvt::proto::GeomType::Point
+            };
+            let bad = mvt::encode(&mvt::proto::Tile {
+                layers: vec![mvt::proto::Layer {
+                    name: "bad".into(),
+                    version: 2,
+                    features: vec![mvt::proto::Feature {
+                        r#type: Some(geom_type as i32),
+                        geometry: malformed,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            });
+            assert!(matches!(mvt_to_mlt(&bad), Err(MaptileError::Transcode(_))));
+        }
     }
 
     #[tokio::test]

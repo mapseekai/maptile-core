@@ -1,4 +1,5 @@
 use crate::core::tile_math::webmercator_to_wgs84;
+use crate::error::{MaptileError, MaptileResult};
 use duckdb::Connection;
 use serde_json::Value;
 
@@ -12,23 +13,38 @@ pub enum BoundsMode {
     Calc,
 }
 
-pub(super) fn scan_bounds(conn: &Connection, from: &str, mode: BoundsMode) -> Option<[f64; 4]> {
-    let scan = |limit| {
+pub(super) fn scan_bounds(
+    conn: &Connection,
+    from: &str,
+    mode: BoundsMode,
+) -> MaptileResult<Option<[f64; 4]>> {
+    let scan = |limit| -> MaptileResult<Option<[f64; 4]>> {
         let sql = format!(
             "SELECT ST_XMin(b), ST_YMin(b), ST_XMax(b), ST_YMax(b)
              FROM (SELECT ST_Extent_Agg(ST_Transform(geom, 'EPSG:3857', 'OGC:CRS84', always_xy := true)) AS b
                    FROM ({from}{limit}))"
         );
-        let bounds = conn
+        let row = conn
             .query_row(&sql, [], |r| {
-                Ok([r.get::<_, f64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?])
+                Ok((
+                    r.get::<_, Option<f64>>(0)?,
+                    r.get::<_, Option<f64>>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                    r.get::<_, Option<f64>>(3)?,
+                ))
             })
-            .ok()?;
-        display_bounds_wgs84(bounds)
+            .map_err(MaptileError::backend)?;
+        match row {
+            (Some(w), Some(s), Some(e), Some(n)) => Ok(display_bounds_wgs84([w, s, e, n])),
+            _ => Ok(None),
+        }
     };
     match mode {
-        BoundsMode::Skip => None,
-        BoundsMode::Quick => scan(" LIMIT 4096").or_else(|| scan("")),
+        BoundsMode::Skip => Ok(None),
+        BoundsMode::Quick => match scan(" LIMIT 4096")? {
+            Some(bounds) => Ok(Some(bounds)),
+            None => scan(""),
+        },
         BoundsMode::Calc => scan(""),
     }
 }

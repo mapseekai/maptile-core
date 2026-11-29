@@ -190,7 +190,11 @@ impl CatalogUpdate {
             return Err(MaptileError::Cancelled);
         }
         let descriptor = driver.descriptor();
-        let instance = track_driver(&mut self.slots.lock().unwrap(), driver, descriptor)?;
+        let instance = track_driver(
+            &mut self.slots.lock().expect("catalog slots mutex poisoned"),
+            driver,
+            descriptor,
+        )?;
         validate_id(&instance.descriptor.id)?;
         if self.bindings.contains_key(&instance.descriptor.id) {
             return Err(MaptileError::Config(format!(
@@ -272,13 +276,16 @@ impl SourceCatalog {
     }
     pub fn update(&self) -> CatalogUpdate {
         let base = self.snapshot();
-        self.slots.lock().unwrap().retain(|_, slot| {
-            slot.state.driver().is_ok()
-                || slot
-                    .state
-                    .unconfirmed
-                    .load(std::sync::atomic::Ordering::Acquire)
-        });
+        self.slots
+            .lock()
+            .expect("catalog slots mutex poisoned")
+            .retain(|_, slot| {
+                slot.state.driver().is_ok()
+                    || slot
+                        .state
+                        .unconfirmed
+                        .load(std::sync::atomic::Ordering::Acquire)
+            });
         CatalogUpdate {
             sources: base.sources.clone(),
             declarations: base.declarations.clone(),
@@ -314,7 +321,7 @@ impl SourceCatalog {
             declarations: update.declarations,
             bindings: update.bindings,
         });
-        let registry = self.slots.lock().unwrap();
+        let registry = self.slots.lock().expect("catalog slots mutex poisoned");
         if self.current.load().stopping.is_cancelled() {
             return Err(MaptileError::Cancelled);
         }
@@ -353,7 +360,7 @@ impl SourceCatalog {
     /// Calling again after a deadline resumes the drain.
     pub async fn shutdown(&self, deadline: Instant) -> MaptileResult<()> {
         {
-            let slots = self.slots.lock().unwrap();
+            let slots = self.slots.lock().expect("catalog slots mutex poisoned");
             self.current.load().stopping.cancel();
             let states: Vec<_> = slots.values().map(|entry| entry.state.clone()).collect();
             drop(slots);
@@ -367,7 +374,7 @@ impl SourceCatalog {
         let states: Vec<_> = self
             .slots
             .lock()
-            .unwrap()
+            .expect("catalog slots mutex poisoned")
             .values()
             .map(|entry| entry.state.clone())
             .collect();
@@ -378,7 +385,10 @@ impl SourceCatalog {
         .await
         .map_err(|_| MaptileError::Deadline)?;
         results.into_iter().collect::<MaptileResult<()>>()?;
-        self.slots.lock().unwrap().clear();
+        self.slots
+            .lock()
+            .expect("catalog slots mutex poisoned")
+            .clear();
         if builds
             .unconfirmed
             .load(std::sync::atomic::Ordering::Acquire)

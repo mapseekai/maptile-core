@@ -31,6 +31,16 @@ use crate::transport::CATALOG_BUILD_LEASE;
 
 const LOCAL_READ_CHUNK_BYTES: u64 = 256 * 1024;
 
+fn classify_http_probe_error(error: reqwest::Error) -> MaptileError {
+    if error.is_timeout() {
+        MaptileError::Deadline
+    } else if error.is_connect() {
+        MaptileError::SourceUnavailable(error.without_url().to_string())
+    } else {
+        MaptileError::backend(error.without_url())
+    }
+}
+
 /// async-geotiff checks each range internally, but erases transport errors before returning them.
 /// Observe the same responses to preserve a lost revision as a domain error.
 pub(super) struct RemoteSnapshot {
@@ -70,7 +80,7 @@ impl RemoteSnapshot {
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(30))
                 .build()
-                .map_err(|_| MaptileError::Config("cannot build HTTP COG client".into()))
+                .map_err(MaptileError::backend)
         })
         .await?;
         let response = client
@@ -78,7 +88,7 @@ impl RemoteSnapshot {
             .header(header::RANGE, "bytes=0-0")
             .send()
             .await
-            .map_err(|_| invalid())?;
+            .map_err(classify_http_probe_error)?;
         if response.status() != StatusCode::PARTIAL_CONTENT {
             return Err(invalid());
         }
@@ -103,7 +113,7 @@ impl RemoteSnapshot {
                 .timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .map_err(|_| invalid())?;
+                .map_err(MaptileError::backend)?;
             HttpBuilder::new()
                 .with_url(url)
                 .with_http_connector(FixedClient {
@@ -112,7 +122,7 @@ impl RemoteSnapshot {
                     lost: failed,
                 })
                 .build()
-                .map_err(|_| invalid())
+                .map_err(MaptileError::backend)
         })
         .await?;
         Ok((
@@ -370,5 +380,21 @@ mod tests {
                 if matches!(source.downcast_ref::<MaptileError>(), Some(MaptileError::Io(error))
                     if error.kind() == std::io::ErrorKind::UnexpectedEof)
         ));
+    }
+
+    #[tokio::test]
+    async fn http_probe_failure_redacts_url_and_is_not_misclassified_as_config() {
+        let client = range_http_client_builder().build().unwrap();
+        let error = client
+            .get("http://127.0.0.1:1/secret.tif?X-Amz-Signature=secret-token")
+            .send()
+            .await
+            .unwrap_err();
+        let mapped = classify_http_probe_error(error);
+        assert!(
+            !matches!(mapped, MaptileError::Config(_)),
+            "transport failure must not be misclassified as Config: {mapped:?}"
+        );
+        assert!(!format!("{mapped:?}").contains("secret-token"));
     }
 }

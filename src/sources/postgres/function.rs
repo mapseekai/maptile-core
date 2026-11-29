@@ -31,7 +31,8 @@ pub struct PostgresFunctionConfig {
     pub minzoom: Option<u8>,
     pub maxzoom: Option<u8>,
     pub bounds: Option<[f64; 4]>,
-    /// Legacy cache policy. This source reads mutable data and bypasses the tile cache.
+    /// Legacy cache policy. This source reads mutable data and bypasses the tile cache;
+    /// passing a non-disabled range fails with `MaptileError::Config` on open.
     pub cache_zoom: Option<CacheZoomRange>,
 }
 
@@ -59,7 +60,7 @@ impl std::fmt::Debug for PostgresFunctionSource {
 
 impl PostgresFunctionSource {
     pub async fn open(pool: Arc<PostgresPool>, cfg: PostgresFunctionConfig) -> MaptileResult<Self> {
-        super::pool::validate_source_window(cfg.minzoom, cfg.maxzoom, cfg.bounds)?;
+        validate_function_config(&cfg)?;
         let query_type = probe_signature(&pool, &cfg.schema, &cfg.function).await?;
         let supports_url_query = query_type.is_some();
         let sql = build_sql(&cfg.schema, &cfg.function, query_type);
@@ -147,22 +148,18 @@ fn build_sql(schema: &str, function: &str, query_type: Option<&'static str>) -> 
     )
 }
 
-fn url_query_to_json(q: &crate::filter::UrlQuery) -> Value {
+fn url_query_to_json(q: &crate::filter::UrlQuery) -> Map<String, Value> {
     let mut m = Map::new();
     for (k, v) in q.iter() {
         m.insert(k.clone(), Value::String(v.clone()));
     }
-    Value::Object(m)
+    m
 }
 
-fn build_query_payload(q: Option<&TileQuery<'_>>) -> Value {
-    let mut payload = match q.and_then(|q| q.url_query) {
-        Some(u) => match url_query_to_json(u) {
-            Value::Object(m) => m,
-            _ => Map::new(),
-        },
-        None => Map::new(),
-    };
+fn build_query_payload(q: Option<&TileQuery<'_>>) -> MaptileResult<Value> {
+    let mut payload = q
+        .and_then(|q| q.url_query)
+        .map_or_else(Map::new, url_query_to_json);
     if let Some(bbox) = q.and_then(|q| q.bbox) {
         // Match the URL query JSON contract: values are strings. Typed bbox
         // callers get the same canonical comma-separated WGS84 envelope.
@@ -178,13 +175,16 @@ fn build_query_payload(q: Option<&TileQuery<'_>>) -> Value {
     }
     if let Some(filter) = q.and_then(|q| q.filter) {
         let mut filter_obj = Map::new();
-        filter_obj.insert(
-            "expr".to_string(),
-            serde_json::to_value(filter).unwrap_or(Value::Null),
-        );
+        filter_obj.insert("expr".to_string(), encode_filter_expr(filter)?);
         payload.insert("filter".to_string(), Value::Object(filter_obj));
     }
-    Value::Object(payload)
+    Ok(Value::Object(payload))
+}
+
+fn encode_filter_expr(filter: &impl serde::Serialize) -> MaptileResult<Value> {
+    serde_json::to_value(filter).map_err(|error| {
+        MaptileError::InvalidRequest(format!("invalid CQL2 filter expression: {error}"))
+    })
 }
 
 #[async_trait]
@@ -311,7 +311,7 @@ impl PostgresFunctionSource {
             .map_err(MaptileError::backend)?;
 
         if self.supports_url_query {
-            let json = build_query_payload(query);
+            let json = build_query_payload(query)?;
             conn.query_one(&stmt, &[&z, &x, &y, &json]).await
         } else {
             conn.query_one(&stmt, &[&z, &x, &y]).await
@@ -338,10 +338,50 @@ impl PostgresFunctionSource {
     }
 }
 
+fn validate_function_config(cfg: &PostgresFunctionConfig) -> MaptileResult<()> {
+    if cfg.cache_zoom.is_some_and(|range| !range.is_disabled()) {
+        return Err(MaptileError::Config(format!(
+            "PostgreSQL function source {:?} always bypasses the tile cache. Remove cache_zoom or set its minzoom greater than its maxzoom.",
+            cfg.id,
+        )));
+    }
+    super::pool::validate_source_window(cfg.minzoom, cfg.maxzoom, cfg.bounds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    fn sample_config(cache_zoom: Option<CacheZoomRange>) -> PostgresFunctionConfig {
+        PostgresFunctionConfig {
+            id: "fn_tiles".into(),
+            schema: "public".into(),
+            function: "tiles".into(),
+            description: None,
+            minzoom: None,
+            maxzoom: None,
+            bounds: None,
+            cache_zoom,
+        }
+    }
+
+    #[test]
+    fn non_disabled_cache_zoom_is_rejected() {
+        for range in [
+            CacheZoomRange::default(),
+            CacheZoomRange::new(Some(0), Some(14)),
+        ] {
+            let err = validate_function_config(&sample_config(Some(range)))
+                .expect_err("non-disabled cache_zoom must fail validation");
+            assert!(
+                matches!(err, MaptileError::Config(ref message) if message.contains("Remove cache_zoom")),
+                "unexpected error: {err:?}"
+            );
+        }
+        assert!(validate_function_config(&sample_config(None)).is_ok());
+        assert!(validate_function_config(&sample_config(Some(CacheZoomRange::disabled()))).is_ok());
+    }
 
     #[test]
     fn typed_bbox_is_forwarded_to_function_query_payload() {
@@ -349,7 +389,10 @@ mod tests {
             bbox: Some([-10.0, -5.0, 10.0, 5.0]),
             ..Default::default()
         };
-        assert_eq!(build_query_payload(Some(&query))["bbox"], "-10,-5,10,5");
+        assert_eq!(
+            build_query_payload(Some(&query)).unwrap()["bbox"],
+            "-10,-5,10,5"
+        );
     }
 
     #[test]
@@ -364,7 +407,7 @@ mod tests {
             style_hash: None,
             pixel_selection: None,
         };
-        let v = build_query_payload(Some(&tq));
+        let v = build_query_payload(Some(&tq)).unwrap();
         assert_eq!(v["a"], serde_json::json!("1"));
         assert!(v.get("filter").is_none());
     }
@@ -382,7 +425,7 @@ mod tests {
             style_hash: None,
             pixel_selection: None,
         };
-        let v = build_query_payload(Some(&tq));
+        let v = build_query_payload(Some(&tq)).unwrap();
         assert!(v["filter"]["expr"].is_object());
     }
 
@@ -399,8 +442,23 @@ mod tests {
             style_hash: None,
             pixel_selection: None,
         };
-        let v = build_query_payload(Some(&tq));
+        let v = build_query_payload(Some(&tq)).unwrap();
         assert_eq!(v["limit"], serde_json::json!("100"));
         assert!(v["filter"]["expr"].is_object());
+    }
+
+    #[test]
+    fn filter_serialization_error_is_propagated_instead_of_null() {
+        struct FailingFilter;
+
+        impl serde::Serialize for FailingFilter {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("unserializable filter"))
+            }
+        }
+
+        let err = encode_filter_expr(&FailingFilter)
+            .expect_err("filter serialization failure must return an error instead of null");
+        assert!(matches!(err, MaptileError::InvalidRequest(_)));
     }
 }
