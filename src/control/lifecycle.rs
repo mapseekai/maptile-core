@@ -140,6 +140,8 @@ impl SourceSlot {
         self.instance.revoked.is_cancelled()
     }
 
+    #[tracing::instrument(name = "tile.driver", level = "debug", skip_all,
+        fields(source_id = self.descriptor.id.as_ref(), z = coord.z))]
     pub(super) async fn read(
         &self,
         coord: TileCoord,

@@ -1,6 +1,7 @@
 //! Bounded PMTiles v3 reads for the tile sources.
 
 use super::pmt_compression_to_encoding;
+use crate::cache::ContentVersion;
 use crate::error::{MaptileError, MaptileResult};
 use crate::transport::{MAX_DECODED_TILE_BYTES, decode_with_limit, run_blocking};
 use bytes::{Buf, Bytes};
@@ -45,10 +46,10 @@ mod tests {
     }
     #[tokio::test(start_paused = true)]
     async fn stalled_open_returns_typed_deadline() {
-        assert!(matches!(
-            Reader::open(Stalled).await,
-            Err(MaptileError::Deadline)
-        ));
+        let open = Reader::open(Stalled, PmtDirectoryCache::default(), |_| {
+            ContentVersion::new_generation()
+        });
+        assert!(matches!(open.await, Err(MaptileError::Deadline)));
     }
 }
 
@@ -155,20 +156,72 @@ fn parse_directory(mut input: &[u8]) -> MaptileResult<Arc<[Entry]>> {
 pub(super) struct Reader<B> {
     backend: B,
     version: Option<String>,
+    pub(super) content_version: ContentVersion,
     pub(super) header: Header,
     metadata: Range,
     leaves: Range,
     tiles: Range,
     root: Arc<[Entry]>,
-    directories: moka::future::Cache<Range, Arc<[Entry]>>,
+    directories: PmtDirectoryCache,
+}
+
+/// Byte-weighted cache of decoded PMTiles leaf directories, shareable across archives.
+/// Cloning this handle shares the existing entries and capacity target.
+/// Each open reader retains its root separately. In-flight reads may also retain evicted leaves.
+#[derive(Clone)]
+pub struct PmtDirectoryCache {
+    leaves: moka::future::Cache<(ContentVersion, Range), Arc<[Entry]>>,
+}
+
+impl PmtDirectoryCache {
+    /// Set the shared leaf directory eviction target in bytes. Zero disables retention.
+    /// Pending admissions can temporarily raise the resident weight above this target.
+    #[must_use]
+    pub fn new(max_bytes: u64) -> Self {
+        Self {
+            leaves: moka::future::Cache::builder()
+                .max_capacity(max_bytes)
+                .weigher(|_: &(ContentVersion, Range), entries: &Arc<[Entry]>| {
+                    // Directory parsing bounds the allocation to MAX_INDEX_BYTES.
+                    (size_of_val(entries.as_ref()) + size_of::<(ContentVersion, Range)>() + 128)
+                        as u32
+                })
+                .build(),
+        }
+    }
+
+    /// Estimated resident weight in bytes as of the most recent cache maintenance.
+    #[must_use]
+    pub fn weighted_size(&self) -> u64 {
+        self.leaves.weighted_size()
+    }
+
+    /// Apply pending admissions and evictions before sampling the weight.
+    pub async fn run_pending_tasks(&self) {
+        self.leaves.run_pending_tasks().await;
+    }
+}
+
+impl Default for PmtDirectoryCache {
+    fn default() -> Self {
+        Self::new(16 * 1024 * 1024)
+    }
+}
+
+impl std::fmt::Debug for PmtDirectoryCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PmtDirectoryCache")
+            .field("weighted_size", &self.weighted_size())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<B: AsyncBackend + Send + Sync> Reader<B> {
-    pub(super) fn version(&self) -> Option<&str> {
-        self.version.as_deref()
-    }
-
-    pub(super) async fn open(backend: B) -> MaptileResult<Self> {
+    pub(super) async fn open(
+        backend: B,
+        directories: PmtDirectoryCache,
+        identify: impl FnOnce(Option<&str>) -> ContentVersion,
+    ) -> MaptileResult<Self> {
         let initial = tokio::time::timeout(IO_TIMEOUT, backend.read(0, INITIAL_BYTES))
             .await
             .map_err(|_| MaptileError::Deadline)?
@@ -199,18 +252,14 @@ impl<B: AsyncBackend + Send + Sync> Reader<B> {
         .await?;
         Ok(Self {
             backend,
+            content_version: identify(initial.data_version_string.as_deref()),
             version: initial.data_version_string,
             header,
             metadata,
             leaves,
             tiles,
             root,
-            directories: moka::future::Cache::builder()
-                .max_capacity(16 * 1024 * 1024)
-                .weigher(|_: &Range, entries: &Arc<[Entry]>| {
-                    (128 + size_of_val(entries.as_ref())) as u32
-                })
-                .build(),
+            directories,
         })
     }
 
@@ -234,7 +283,8 @@ impl<B: AsyncBackend + Send + Sync> Reader<B> {
     async fn leaf(&self, entry: Entry) -> MaptileResult<Arc<[Entry]>> {
         let range = self.leaves.entry(entry.offset, entry.length)?;
         self.directories
-            .try_get_with(range, async {
+            .leaves
+            .try_get_with_by_ref(&(self.content_version, range), async {
                 let raw = self.read(range, MAX_INDEX_BYTES).await?;
                 let encoding = pmt_compression_to_encoding(self.header.internal_compression())?;
                 run_blocking(move || {

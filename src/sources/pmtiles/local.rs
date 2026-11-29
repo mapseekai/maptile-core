@@ -9,8 +9,8 @@ use crate::error::{MaptileError, MaptileResult};
 use crate::io::file_stamp::FileStamp;
 use crate::sources::archive_inspection::ArchiveSourceType;
 use crate::sources::pmtiles::{
-    PmtilesConfig, archive_content_version, pmt_compression_to_encoding, pmt_tile_type_to_format,
-    reader::Reader,
+    PmtDirectoryCache, PmtilesConfig, archive_content_version, pmt_compression_to_encoding,
+    pmt_tile_type_to_format, reader::Reader,
 };
 use crate::sources::{SourceKind, TileCoord, TileInfo, TileQuery, TileResponse, TileSource};
 use async_trait::async_trait;
@@ -103,7 +103,6 @@ pub struct LocalPmtilesSource {
     tj: TileJSON,
     info: TileInfo,
     last_modified: Option<SystemTime>,
-    content_version: ContentVersion,
 }
 
 impl std::fmt::Debug for LocalPmtilesSource {
@@ -118,6 +117,18 @@ impl std::fmt::Debug for LocalPmtilesSource {
 
 impl LocalPmtilesSource {
     pub async fn open(cfg: PmtilesConfig) -> MaptileResult<Self> {
+        Self::open_with_cache(cfg, PmtDirectoryCache::default()).await
+    }
+
+    /// Open a local archive using the supplied shared leaf directory cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read or the archive is invalid or unsupported.
+    pub async fn open_with_cache(
+        cfg: PmtilesConfig,
+        directories: PmtDirectoryCache,
+    ) -> MaptileResult<Self> {
         let path = cfg.path.clone();
         let (file, stamp, validator) = crate::transport::run_blocking(move || {
             let file = Arc::new(std::fs::File::open(path)?);
@@ -129,8 +140,10 @@ impl LocalPmtilesSource {
         })
         .await?;
         let last_modified = Some(stamp.modified);
-        let content_version = archive_content_version(&cfg.path, validator.as_deref());
-        let reader = Reader::open(FileBackend { file, stamp }).await?;
+        let reader = Reader::open(FileBackend { file, stamp }, directories, |_| {
+            archive_content_version(&cfg.path, validator.as_deref())
+        })
+        .await?;
 
         let header = &reader.header;
         let native_format = pmt_tile_type_to_format(header.tile_type)?;
@@ -156,7 +169,6 @@ impl LocalPmtilesSource {
             tj,
             info,
             last_modified,
-            content_version,
         })
     }
 }
@@ -172,7 +184,7 @@ impl TileSource for LocalPmtilesSource {
     }
 
     fn content_version(&self) -> ContentVersion {
-        self.content_version
+        self.reader.content_version
     }
 
     fn tilejson(&self) -> &TileJSON {

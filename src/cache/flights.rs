@@ -9,6 +9,7 @@ use futures_util::{
 };
 
 use tokio::sync::OnceCell;
+use tracing::{Instrument, instrument::WithSubscriber};
 
 use super::{TileCache, TileCacheKey};
 use crate::{core::response::TileOutcome, error::MaptileResult, sources::TileResponse};
@@ -61,19 +62,37 @@ impl Flights {
             tile: tile.clone(),
             generation,
         };
-        let flight = self.join(key, || {
+        let parent = tracing::Span::current();
+        let subscriber = tracing::dispatcher::get_default(Clone::clone);
+        let (flight, coalesced) = self.join(key, || {
             let cache = cache.clone();
             let tile = tile.clone();
             let load = load();
-            async move {
+            let fill = async move {
                 if let Some(hit) = cache.lookup(&tile, populate_cache).await {
                     return Ok(FlightResult::Cached(hit.into_validated().await?));
                 }
                 load.await.map(FlightResult::Loaded)
+            };
+            // A later waiter may poll the shared fill after its original caller leaves.
+            async move {
+                let span = tracing::debug_span!(parent: &parent, "tile.fill");
+                fill.instrument(if span.is_disabled() { parent } else { span })
+                    .await
             }
+            .with_subscriber(subscriber)
             .boxed()
         });
-        match flight.result.clone().await? {
+        let wait = tracing::debug_span!(
+            "tile.flight",
+            source_id = tile.source_id.as_ref(),
+            z = tile.z,
+            x = tile.x,
+            y = tile.y,
+            generation,
+            coalesced
+        );
+        match flight.result.clone().instrument(wait).await? {
             FlightResult::Cached(hit) => Ok(TileOutcome::Present(hit)),
             FlightResult::Loaded(outcome) => {
                 if populate_cache && let TileOutcome::Present(loaded) = &outcome {
@@ -92,10 +111,10 @@ impl Flights {
         &self,
         key: FlightKey,
         fill: impl FnOnce() -> BoxFuture<'static, MaptileResult<FlightResult>>,
-    ) -> Arc<Flight> {
+    ) -> (Arc<Flight>, bool) {
         let mut table = self.0.lock().unwrap();
         if let Some(active) = table.get(&key).and_then(Weak::upgrade) {
-            return active;
+            return (active, true);
         }
         let flight = Arc::new(Flight {
             table: Arc::downgrade(&self.0),
@@ -104,6 +123,6 @@ impl Flights {
             cached: OnceCell::new(),
         });
         table.insert(key, Arc::downgrade(&flight));
-        flight
+        (flight, false)
     }
 }
