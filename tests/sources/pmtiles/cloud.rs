@@ -1,9 +1,45 @@
 #![cfg(feature = "cloud")]
 
-use maptile_core::sources::pmtiles::{CloudPmtilesSource, PmtilesConfig, is_cloud_url};
+use maptile_core::sources::pmtiles::{
+    CloudPmtilesSource, PmtDirectoryCache, PmtilesConfig, is_cloud_url,
+};
 use maptile_core::sources::{TileCoord, TileFormat, TileSource};
 
 const FIXTURE_PATH: &str = "tests/fixtures/sample.pmtiles";
+
+#[path = "../../common/pmtiles.rs"]
+mod fixture;
+
+#[tokio::test]
+async fn shared_budget_isolates_stores_with_identical_urls_and_etags() {
+    use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
+    use std::sync::Arc;
+
+    let cache = PmtDirectoryCache::default();
+    let key = Path::from("map.pmtiles");
+    let cfg = PmtilesConfig {
+        id: "map".into(),
+        path: "s3://bucket/map.pmtiles".into(),
+        serve_as: None,
+        description: None,
+    };
+    let mut validators = Vec::new();
+    for first in [0, 1] {
+        let store = Arc::new(InMemory::new());
+        let put = store
+            .put(&key, fixture::leaf_archive(first).into())
+            .await
+            .unwrap();
+        validators.push(put.e_tag.unwrap());
+        let source =
+            CloudPmtilesSource::open_with_store_and_cache(cfg.clone(), store, cache.clone())
+                .await
+                .unwrap();
+        let tile = source.get_tile(fixture::coord(4_999), None).await.unwrap();
+        assert_eq!(tile.data.as_ref(), (4_999 - first).to_le_bytes());
+    }
+    assert_eq!(validators[0], validators[1]);
+}
 
 #[test]
 fn is_cloud_url_classifies_correctly() {

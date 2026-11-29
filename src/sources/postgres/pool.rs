@@ -170,10 +170,22 @@ impl PostgresPool {
         (!self.batch_admission.is_closed()).then(|| self.batch_admission.available_permits())
     }
 
+    #[tracing::instrument(
+        name = "postgres.acquire",
+        level = "debug",
+        skip_all,
+        fields(batch = false)
+    )]
     pub(super) async fn get_query(self: &Arc<Self>) -> MaptileResult<QueryConnection> {
         self.query_connection(None).await
     }
 
+    #[tracing::instrument(
+        name = "postgres.acquire",
+        level = "debug",
+        skip_all,
+        fields(batch = true)
+    )]
     pub(super) async fn get_batch(self: &Arc<Self>) -> MaptileResult<QueryConnection> {
         let permit = Arc::clone(&self.batch_admission)
             .acquire_owned()

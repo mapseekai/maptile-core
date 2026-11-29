@@ -11,6 +11,7 @@ use image::RgbaImage;
 use std::sync::Arc;
 use tilejson::{TileJSON, tilejson};
 use tokio_postgres::types::Type;
+use tracing::Instrument;
 
 use super::PostgresPool;
 use super::outdb_types::PostgresOutDbRasterConfig;
@@ -193,20 +194,18 @@ impl PostgresOutDbRasterSource {
         let pending = self.pool.get_query().await?;
         let conn = pending.connection();
 
-        let param_types: &[Type] = &[Type::INT4, Type::INT4, Type::INT4, Type::TEXT, Type::JSONB];
-
-        let prep_query = conn
-            .prepare_typed_cached(&self.sql_query, param_types)
-            .await
-            .map_err(|e| {
-                backend_err(format!(
-                    "Failed to prepare query for {}.{}: {}",
-                    self.schema, self.function, e
-                ))
-            })?;
-
-        let rows = conn
-            .query(
+        let rows = async {
+            let param_types = [Type::INT4, Type::INT4, Type::INT4, Type::TEXT, Type::JSONB];
+            let prep_query = conn
+                .prepare_typed_cached(&self.sql_query, &param_types)
+                .await
+                .map_err(|e| {
+                    backend_err(format!(
+                        "Failed to prepare query for {}.{}: {}",
+                        self.schema, self.function, e
+                    ))
+                })?;
+            conn.query(
                 &prep_query,
                 &[&(z as i32), &(x as i32), &(y as i32), &bbox_wkt, &params],
             )
@@ -216,7 +215,14 @@ impl PostgresOutDbRasterSource {
                     "Failed to execute query for {}.{} at z={}, x={}, y={}: {}",
                     self.schema, self.function, z, x, y, e
                 ))
-            })?;
+            })
+        }
+        .instrument(tracing::debug_span!(
+            "postgres.query",
+            source_id = self.id(),
+            z
+        ))
+        .await?;
 
         pending.finish().await?;
 

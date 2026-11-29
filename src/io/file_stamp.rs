@@ -6,13 +6,18 @@ pub(crate) struct FileStamp {
     len: u64,
     pub(crate) modified: SystemTime,
     #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
+    id: (u64, u64),
     #[cfg(windows)]
-    identity: (u64, [u8; 16], i64),
+    id: (u64, [u8; 16]),
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(windows)]
+    changed: i64,
 }
 
 impl FileStamp {
     #[cfg(any(
+        feature = "pmtiles",
         feature = "mbtiles",
         feature = "duckdb",
         feature = "parquet-archive",
@@ -38,6 +43,27 @@ impl FileStamp {
         Self::from_metadata(&file.metadata()?)
     }
 
+    #[cfg(feature = "pmtiles")]
+    pub(crate) fn matches_open_file(
+        &self,
+        file: &fs::File,
+        path: &std::path::Path,
+    ) -> io::Result<bool> {
+        let current = Self::from_file(file)?;
+        if current == *self {
+            return Ok(true);
+        }
+        if current.id != self.id || current.len != self.len || current.modified != self.modified {
+            return Ok(false);
+        }
+        // Replacing the named file can change the old handle's ctime without changing its bytes.
+        match Self::read(path) {
+            Ok(named) => Ok(named.id != current.id),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
     #[cfg(not(windows))]
     fn from_metadata(meta: &fs::Metadata) -> io::Result<Self> {
         #[cfg(unix)]
@@ -47,7 +73,9 @@ impl FileStamp {
             len: meta.len(),
             modified: meta.modified()?,
             #[cfg(unix)]
-            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+            id: (meta.dev(), meta.ino()),
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
         })
     }
 
@@ -84,11 +112,8 @@ impl FileStamp {
         Ok(Self {
             len: meta.len(),
             modified: meta.modified()?,
-            identity: (
-                file_id.VolumeSerialNumber,
-                file_id.FileId.Identifier,
-                basic.ChangeTime,
-            ),
+            id: (file_id.VolumeSerialNumber, file_id.FileId.Identifier),
+            changed: basic.ChangeTime,
         })
     }
 

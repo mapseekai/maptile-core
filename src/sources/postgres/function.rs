@@ -296,6 +296,8 @@ impl TileSource for PostgresFunctionSource {
 }
 
 impl PostgresFunctionSource {
+    #[tracing::instrument(name = "postgres.query", level = "debug", skip_all,
+        fields(source_id = self.id(), z = xyz.z))]
     async fn fetch_tile_on(
         &self,
         conn: &deadpool_postgres::Object,

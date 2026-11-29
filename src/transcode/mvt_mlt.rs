@@ -10,7 +10,7 @@ use bytes::Bytes;
 use geo_types::{Coord, Geometry, LineString, Polygon};
 use mlt_core::encoder::{EncoderConfig, Network, Profile, Tessellation};
 use mlt_core::fast_mvt::{MvtReaderRef, MvtTileBuilder, MvtValueRef};
-use mlt_core::{LendingIterator, ParsedLayer, PropValueRef};
+use mlt_core::{Decoder, LendingIterator, ParsedLayer, Parser, PropValueRef};
 use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +27,15 @@ fn charge(remaining: &mut usize, cost: usize) -> MaptileResult<()> {
 
 fn transcode_error(error: impl std::fmt::Display) -> MaptileError {
     MaptileError::Transcode(error.to_string())
+}
+
+fn mlt_error(error: mlt_core::MltError) -> MaptileError {
+    match error {
+        error @ mlt_core::MltError::MemoryLimitExceeded { .. } => {
+            MaptileError::Resource(error.to_string())
+        }
+        other => transcode_error(other),
+    }
 }
 
 fn take_frame<'a>(input: &mut &'a [u8]) -> MaptileResult<&'a [u8]> {
@@ -262,11 +271,23 @@ fn check_mvt_work(bytes: &[u8], mut remaining: usize) -> MaptileResult<()> {
 }
 
 /// Encode an uncompressed MVT tile to MLT bytes.
+///
+/// # Errors
+///
+/// Returns [`MaptileError::PayloadTooLarge`] if the input or output exceeds
+/// [`MAX_DECODED_TILE_BYTES`], and [`MaptileError::Resource`] if conversion exceeds
+/// its work or memory budget. Invalid or unsupported MVT data also returns an error.
+#[tracing::instrument(
+    name = "tile.transcode",
+    level = "debug",
+    skip_all,
+    fields(from = "mvt", to = "mlt")
+)]
 pub fn mvt_to_mlt(mvt_bytes: &[u8]) -> MaptileResult<Bytes> {
     check_decoded_size(mvt_bytes.len(), MAX_DECODED_TILE_BYTES)?;
     check_mvt_wire(mvt_bytes, CONVERSION_WORK_BYTES)?;
     check_mvt_work(mvt_bytes, CONVERSION_WORK_BYTES)?;
-    let layers = mlt_core::mvt::mvt_to_tile_layers(mvt_bytes).map_err(transcode_error)?;
+    let layers = mlt_core::mvt::mvt_to_tile_layers(mvt_bytes).map_err(mlt_error)?;
     let config = EncoderConfig::from_profile(Profile::Native(Network::Cellular4G))
         .with_tessellation(Tessellation::Off)
         .with_spatial_morton_sort(false)
@@ -274,7 +295,7 @@ pub fn mvt_to_mlt(mvt_bytes: &[u8]) -> MaptileResult<Bytes> {
         .with_id_sort(false);
     let mut output = Vec::new();
     for layer in layers {
-        let encoded = layer.encode(config).map_err(transcode_error)?;
+        let encoded = layer.encode(config).map_err(mlt_error)?;
         check_decoded_size(
             output.len().saturating_add(encoded.len()),
             MAX_DECODED_TILE_BYTES,
@@ -285,10 +306,28 @@ pub fn mvt_to_mlt(mvt_bytes: &[u8]) -> MaptileResult<Bytes> {
 }
 
 /// Decode an MLT tile to MVT (protobuf) bytes.
+///
+/// # Errors
+///
+/// Returns [`MaptileError::PayloadTooLarge`] if the input or output exceeds
+/// [`MAX_DECODED_TILE_BYTES`], and [`MaptileError::Resource`] if parsing, decoding,
+/// or conversion exceeds its budget. Invalid or unsupported MLT data also returns an error.
+#[tracing::instrument(
+    name = "tile.transcode",
+    level = "debug",
+    skip_all,
+    fields(from = "mlt", to = "mvt")
+)]
 pub fn mlt_to_mvt(mlt_bytes: &[u8]) -> MaptileResult<Bytes> {
+    decode_mlt(
+        mlt_bytes,
+        Parser::with_max_size(MLT_STAGE_BYTES),
+        Decoder::with_max_size(MLT_STAGE_BYTES),
+    )
+}
+
+fn decode_mlt(mlt_bytes: &[u8], mut parser: Parser, mut decoder: Decoder) -> MaptileResult<Bytes> {
     check_decoded_size(mlt_bytes.len(), MAX_DECODED_TILE_BYTES)?;
-    let mut parser = mlt_core::Parser::with_max_size(MLT_STAGE_BYTES);
-    let mut decoder = mlt_core::Decoder::with_max_size(MLT_STAGE_BYTES);
     let mut remaining = CONVERSION_WORK_BYTES;
     let mut tile = MvtTileBuilder::new();
     let mut input = mlt_bytes;
@@ -305,11 +344,10 @@ pub fn mlt_to_mvt(mlt_bytes: &[u8]) -> MaptileResult<Bytes> {
         }
         let layer = parser
             .parse_layers(&start[..start.len() - input.len()])
-            .map_err(transcode_error)?
+            .map_err(mlt_error)?
             .pop()
             .ok_or_else(|| transcode_error("missing MLT layer"))?;
-        let ParsedLayer::Tag01(layer) = layer.decode_all(&mut decoder).map_err(transcode_error)?
-        else {
+        let ParsedLayer::Tag01(layer) = layer.decode_all(&mut decoder).map_err(mlt_error)? else {
             return Err(unsupported("MLT layer type"));
         };
         if !layer_names.insert(layer.name().to_owned()) {
@@ -337,7 +375,7 @@ pub fn mlt_to_mvt(mlt_bytes: &[u8]) -> MaptileResult<Bytes> {
         output.extent(layer.extent().into());
         let mut features = layer.iter_features();
         while let Some(feature) = features.next() {
-            let feature = feature.map_err(transcode_error)?;
+            let feature = feature.map_err(mlt_error)?;
             let vertices = check_geometry(feature.geometry())?;
             charge(&mut remaining, vertices.saturating_mul(24))?;
             let mut builder = output
@@ -441,6 +479,28 @@ mod tests {
     use crate::transcode::transcode_async;
     use geo_types::{LineString, MultiLineString};
     use mlt_core::fast_mvt::MvtValue;
+
+    #[test]
+    fn mlt_parsing_and_decoding_budgets_return_resource_errors() {
+        use crate::error::ErrorKind;
+
+        let point = Geometry::Point(geo_types::Point::new(1, 1));
+        let layer = MvtTileBuilder::new().layer("point").unwrap();
+        let mvt = layer.feature(&point).unwrap().end().encode();
+        let mlt = mvt_to_mlt(&mvt).unwrap();
+        assert!(!mlt_to_mvt(&mlt).unwrap().is_empty());
+
+        for (parser_bytes, decoder_bytes) in [(1, MLT_STAGE_BYTES), (MLT_STAGE_BYTES, 1)] {
+            let error = decode_mlt(
+                &mlt,
+                Parser::with_max_size(parser_bytes),
+                Decoder::with_max_size(decoder_bytes),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ResourceLimit, "{error:?}");
+            assert!(matches!(error, MaptileError::Resource(_)), "{error:?}");
+        }
+    }
 
     #[test]
     fn validates_consecutive_mvt_deltas_instead_of_the_total_extent() {

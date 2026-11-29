@@ -9,17 +9,19 @@ use crate::error::{MaptileError, MaptileResult};
 use crate::io::file_stamp::FileStamp;
 use crate::sources::archive_inspection::ArchiveSourceType;
 use crate::sources::pmtiles::{
-    PmtilesConfig, archive_content_version, pmt_compression_to_encoding, pmt_tile_type_to_format,
-    reader::Reader,
+    PmtDirectoryCache, PmtilesConfig, archive_content_version, pmt_compression_to_encoding,
+    pmt_tile_type_to_format, reader::Reader,
 };
 use crate::sources::{SourceKind, TileCoord, TileInfo, TileQuery, TileResponse, TileSource};
 use async_trait::async_trait;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 use tilejson::TileJSON;
 
 struct FileBackend {
     file: Arc<std::fs::File>,
+    path: Arc<Path>,
     stamp: FileStamp,
 }
 
@@ -37,9 +39,10 @@ impl pmtiles::AsyncBackend for FileBackend {
             )));
         }
         let file = self.file.clone();
+        let path = self.path.clone();
         let stamp = self.stamp.clone();
         let bytes = crate::transport::run_blocking(move || {
-            if FileStamp::from_file(&file)? != stamp {
+            if !stamp.matches_open_file(&file, &path)? {
                 return Err(MaptileError::VersionChanged("local PMTiles changed".into()));
             }
             let mut data = vec![0; length];
@@ -60,7 +63,7 @@ impl pmtiles::AsyncBackend for FileBackend {
                 }
                 read += count;
             }
-            if FileStamp::from_file(&file)? != stamp {
+            if !stamp.matches_open_file(&file, &path)? {
                 return Err(MaptileError::VersionChanged("local PMTiles changed".into()));
             }
             data.truncate(read);
@@ -82,7 +85,6 @@ pub struct LocalPmtilesSource {
     tj: TileJSON,
     info: TileInfo,
     last_modified: Option<SystemTime>,
-    content_version: ContentVersion,
 }
 
 impl std::fmt::Debug for LocalPmtilesSource {
@@ -97,17 +99,32 @@ impl std::fmt::Debug for LocalPmtilesSource {
 
 impl LocalPmtilesSource {
     pub async fn open(cfg: PmtilesConfig) -> MaptileResult<Self> {
+        Self::open_with_cache(cfg, PmtDirectoryCache::default()).await
+    }
+
+    /// Open a local archive using the supplied shared leaf directory cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read or the archive is invalid or unsupported.
+    pub async fn open_with_cache(
+        cfg: PmtilesConfig,
+        directories: PmtDirectoryCache,
+    ) -> MaptileResult<Self> {
         let path = cfg.path.clone();
-        let (file, stamp) = crate::transport::run_blocking(move || {
-            let file = Arc::new(std::fs::File::open(path)?);
+        let (file, path, stamp) = crate::transport::run_blocking(move || {
+            let path: Arc<Path> = std::path::absolute(path)?.into();
+            let file = Arc::new(std::fs::File::open(&path)?);
             let stamp = FileStamp::from_file(&file)?;
-            Ok((file, stamp))
+            Ok((file, path, stamp))
         })
         .await?;
         let last_modified = Some(stamp.modified);
         let validator = format!("{stamp:?}");
-        let content_version = archive_content_version(&cfg.path, Some(&validator));
-        let reader = Reader::open(FileBackend { file, stamp }).await?;
+        let reader = Reader::open(FileBackend { file, path, stamp }, directories, |_| {
+            archive_content_version(&cfg.path, Some(&validator))
+        })
+        .await?;
 
         let header = &reader.header;
         let native_format = pmt_tile_type_to_format(header.tile_type)?;
@@ -133,7 +150,6 @@ impl LocalPmtilesSource {
             tj,
             info,
             last_modified,
-            content_version,
         })
     }
 }
@@ -149,7 +165,7 @@ impl TileSource for LocalPmtilesSource {
     }
 
     fn content_version(&self) -> ContentVersion {
-        self.content_version
+        self.reader.content_version
     }
 
     fn tilejson(&self) -> &TileJSON {
@@ -259,6 +275,7 @@ mod tests {
             .unwrap();
         let file = Arc::new(std::fs::File::open(tempfile.path()).unwrap());
         let backend = FileBackend {
+            path: tempfile.path().into(),
             stamp: FileStamp::from_file(&file).unwrap(),
             file,
         };

@@ -152,7 +152,13 @@ pub(crate) fn spawn_blocking<T: Send + 'static>(
 ) -> impl Future<Output = Result<T, tokio::task::JoinError>> {
     let reading = SOURCE_READ_LEASE.try_with(Arc::clone).ok();
     let building = CATALOG_BUILD_LEASE.try_with(Arc::clone).ok();
-    let job = tokio::task::spawn_blocking(move || (work(), reading, building));
+    let span = tracing::Span::current();
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let job = tokio::task::spawn_blocking(move || {
+        // The captured span may be the last child of a cancelled request.
+        let output = tracing::dispatcher::with_default(&dispatch, move || span.in_scope(work));
+        (output, reading, building)
+    });
     async move { job.await.map(|(result, _, _)| result) }
 }
 
@@ -300,6 +306,37 @@ mod tests {
     use super::*;
 
     const SAMPLE: &[u8] = b"hello, maptile-core transport!";
+
+    #[test]
+    fn cancelled_blocking_waiter_closes_trace_parent() {
+        let traces = crate::test_traces::Traces::default();
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (started, ready) = tokio::sync::oneshot::channel();
+                let (resume, release) = std::sync::mpsc::channel();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    started.send(()).unwrap();
+                    release.recv().unwrap();
+                });
+                ready.await.unwrap();
+                {
+                    let _subscriber = traces.subscribe();
+                    let parent = tracing::info_span!("blocking.request");
+                    let worker = parent.in_scope(|| tracing::info_span!("blocking.work"));
+                    drop(worker.in_scope(|| spawn_blocking(|| ())));
+                }
+                assert_eq!(traces.count(&["blocking.request"], &[]), 0);
+                resume.send(()).unwrap();
+                blocker.await.unwrap();
+                // With one blocking worker, this runs after the abandoned job.
+                tokio::task::spawn_blocking(|| ()).await.unwrap();
+            });
+        assert_eq!(traces.count(&["blocking.request", "blocking.work"], &[]), 1);
+        assert_eq!(traces.count(&["blocking.request"], &[]), 1, "{traces:#?}");
+    }
 
     #[test]
     fn configured_blocking_budget_is_shared_and_survives_waiter_cancellation() {

@@ -22,6 +22,26 @@
 
 PMTiles 的本地、HTTP 和对象存储入口共享 `PmtilesConfig`。`id` 用于注册，`path` 指定文件或地址，`description` 可补充目录说明。完整本地示例见[快速开始](getting-started.md)。
 
+同时挂载多个 PMTiles 归档时，应用可以让它们共用一份叶目录缓存。下面的两个源共享 32 MiB 淘汰目标。克隆 `PmtDirectoryCache` 会共享同一份缓存。对象存储源可通过 `CloudPmtilesSource::open_with_store_and_cache` 接入同一缓存。
+
+```rust
+use maptile_core::error::MaptileResult;
+use maptile_core::sources::pmtiles::{
+    HttpPmtilesSource, LocalPmtilesSource, PmtDirectoryCache, PmtilesConfig,
+};
+
+async fn open_archives(local: PmtilesConfig, remote: PmtilesConfig)
+    -> MaptileResult<(LocalPmtilesSource, HttpPmtilesSource)>
+{
+    let directories = PmtDirectoryCache::new(32 * 1024 * 1024);
+    let local = LocalPmtilesSource::open_with_cache(local, directories.clone()).await?;
+    let remote = HttpPmtilesSource::open_with_cache(remote, directories).await?;
+    Ok((local, remote))
+}
+```
+
+默认打开入口为每个 reader 创建一份淘汰目标为 16 MiB 的叶目录缓存。共享缓存按归档版本和字节范围复用叶目录，自定义对象存储的每次打开独立分配版本。缓存按已解码叶条目、键和缓存开销计重。准入和淘汰异步处理，缓存占用可能暂时超出目标，`weighted_size()` 给出最近一次维护后的估计值。每个 reader 的根目录、在途解压和仍被读取者持有的目录需另计内存。[PMTiles 读取器](../src/sources/pmtiles/reader.rs)
+
 MBTiles 使用 `MbtilesConfig`，底层读取器负责 SQLite 连接池、元数据和 TMS/XYZ 行号转换。调用方统一使用 `TileCoord { z, x, y }`：
 
 ```rust
@@ -228,6 +248,8 @@ fn register_city_layers(catalog: &CatalogService) -> MaptileResult<()> {
 `TileResponse.info.format` 描述数据格式，`info.encoding` 描述本次响应字节的压缩方式。将两者与载荷一起传递，可以让客户端、转码器和组合源使用正确的解码路径。
 
 [`transport`](../src/transport.rs)提供显式 gzip、zlib、brotli、zstd 编解码，以及异步包装。启用 `mlt` 后，[`transcode`](../src/transcode/mod.rs)提供 MVT 与 MLT 转换。Tokio 中可先用 `transport::decode_async` 解压，再调用 `transcode::transcode_async` 在有界阻塞线程池上转换。同步入口 `transcode_with_gzip` 可自动识别 gzip、zstd、zlib。Brotli 载荷先通过已知编码调用 `transport::decode`，再传入转码器。
+
+同步与异步转码入口均限制未压缩载荷及转换输出不超过 16 MiB。同格式异步透传在检查大小后直接返回原 `Bytes`；载荷超限返回 `PayloadTooLarge`，MLT 解析或解码内存预算超限返回 `Resource`。自动解压入口保留传输解码的原始错误类型。
 
 DuckDB 几何切片与预编码 Parquet 归档的边界和预算见 [GeoParquet 指南](geoparquet.md)。
 

@@ -86,4 +86,8 @@ PNG/WebP 编码将 1、3、4 波段的无效 mask 像素编码为透明像素，
 
 渲染队列入队等待超时返回 `CapacityExhausted`。本地样式存储对未知样式 ID 返回 `StyleNotFound`，文件访问、大小检查与 JSON 解析失败返回带 ID、路径和底层原因的 `StyleFile`。`styles::snapshot` 读取样式时传播这一错误。 [样式与渲染](rendering.md#样式与资源地址)
 
-应用可在 `TileLayer` 中记录请求级 `tracing`。启用 `metrics` 后，`TileStack` 的在线请求每次查询规范缓存计一次命中或未命中。导出、绕过缓存的请求以及合并并发读取时的内部复查均排除在此计数外。计数器在首次访问时尝试注册到默认 Prometheus registry，应用负责抓取和暴露。注册冲突会记录警告，瓦片读取继续，受冲突影响的计数器仅在库内计数。连接数、源数量和原生渲染队列容量由应用按部署预算统一配置。 [指标定义](../src/metrics.rs)
+宿主在自己的 `tracing` subscriber 中启用 `maptile_core=debug`，即可查看单瓦片请求。`tile.read` 记录 `source_id`、`z`、目录 `generation` 和最终 `outcome`。结果取值为 `present`、`no_tile`、`partial` 或 `error`。错误附带 `error_kind`，包括调用方的 `Cancelled` 和 `Deadline`。规范读取的 `tile.canonical` 记录 `cache_bypass`，实际查过缓存时才记录 `cache_hit`。[在线读取](../src/service/engine.rs)
+
+排查一个慢请求时，先看 `tile.flight` 的等待时间，`coalesced=true` 表示加入已有的回源任务。实际的 `tile.fill` 归属发起者，`tile.driver` 标出具体数据源。PostGIS 的 `postgres.acquire` 覆盖连接准入，`postgres.query` 覆盖语句准备和查询执行。DuckDB 的 `duckdb.admit`、`duckdb.acquire`、`duckdb.query` 分别覆盖工作名额与凭据准备、连接借用、阻塞执行。组合的 `mvt.compose` 和显式格式转换的 `tile.transcode` 标出 CPU 执行阶段。应用可以在 `TileLayer` 中增加自己的 span。[并发回源](../src/cache/flights.rs) · [阻塞任务](../src/transport.rs)
+
+启用 `metrics` 后，`TileStack` 的在线请求每次查询规范缓存计一次命中或未命中。导出、绕过缓存的请求以及合并并发读取时的内部复查均排除在此计数外。计数器在首次访问时尝试注册到默认 Prometheus registry，应用负责抓取和暴露。注册冲突会记录警告，瓦片读取继续，受冲突影响的计数器仅在库内计数。连接数、源数量和原生渲染队列容量由应用按部署预算统一配置。 [指标定义](../src/metrics.rs)

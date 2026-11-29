@@ -4,6 +4,8 @@
 
 ## 未发布
 
+PMTiles 源支持注入共享叶目录缓存。在线瓦片读取通过 `tracing` 记录请求结果、缓存命中、并发等待、数据库查询、MVT 组合和 MVT/MLT 转码。[归档缓存](sources.md#pmtiles-与-mbtiles) · [链路追踪](architecture.md#错误与观测)
+
 ### 版本化目录与瓦片读取
 
 `CatalogService` 与 `TileStack` 提供原子目录发布、瓦片读取、应用中间层及导出。移除 `SourceManager`、源和样式的 `Catalog` 聚合及旧故障恢复接口。应用用 `SourceCatalog::reconcile` 提交发现清单，通过 `revoke` 撤销指定快照中的源实例。 [迁移指南](migration-0.3.md)

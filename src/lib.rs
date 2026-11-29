@@ -33,3 +33,7 @@ pub mod transcode;
 pub mod transport;
 pub mod watch;
 pub mod wkb_mvt;
+
+#[cfg(test)]
+#[path = "../tests/common/traces.rs"]
+mod test_traces;

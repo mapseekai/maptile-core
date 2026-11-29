@@ -1,4 +1,6 @@
 use bytes::Bytes;
+#[path = "common/traces.rs"]
+mod traces;
 use geozero::mvt::{
     Message, Tile,
     tile::{Feature, GeomType, Layer, Value},
@@ -187,6 +189,8 @@ fn present_data(outcome: TileOutcome) -> Bytes {
 
 #[tokio::test]
 async fn public_stack_composite_uses_actual_layers_and_keeps_partial_out_of_cache() {
+    let traces = traces::Traces::default();
+    let _subscriber = traces.subscribe();
     let service = Arc::new(CatalogService::new(TileCache::new(16, None, None).unwrap()));
     let mut update = service.catalog().update();
     let reads_a = Arc::new(AtomicUsize::new(0));
@@ -272,6 +276,19 @@ async fn public_stack_composite_uses_actual_layers_and_keeps_partial_out_of_cach
         ));
     }
     assert_eq!(reads_a.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        traces.count(
+            &["tile.read"],
+            &[("source_id", "partial"), ("outcome", "partial")]
+        ),
+        2,
+        "{traces:#?}"
+    );
+    assert_eq!(
+        traces.count(&["tile.composite", "mvt.compose"], &[]),
+        4,
+        "{traces:#?}"
+    );
     let generation = service.catalog().snapshot().generation();
     let error = stack_read(&stack, "a,b", 0).await.unwrap_err();
     assert!(matches!(error, MaptileError::Config(_)));

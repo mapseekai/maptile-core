@@ -10,6 +10,8 @@ mod reader;
 pub use cloud::{CloudPmtilesSource, is_cloud_url};
 pub use http::HttpPmtilesSource;
 pub use local::LocalPmtilesSource;
+#[doc(inline)]
+pub use reader::PmtDirectoryCache;
 
 /// Re-export of the upstream PMTiles archive writer so callers building
 /// archive ingest or maintenance workflows do not need a direct `pmtiles` dep.
