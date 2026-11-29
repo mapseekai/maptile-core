@@ -1,17 +1,18 @@
 //! Filesystem auto-discovery of tile sources and styles.
 //!
-//! This is the `maptile-core` equivalent of tileserver-rs' `autodetect.rs`,
-//! restricted to producing a structured report. Mapping the report to a
-//! concrete configuration type (TOML, RPC payload, ...) is the caller's job
-//! and lives in `maptile-server` or any other adapter.
+//! Scans a directory tree and produces a [`DiscoveryReport`] of recognized
+//! local files and styles; mapping that report into concrete source handles
+//! or application configuration belongs to the caller.
 //!
-//! Layout conventions follow the MapLibre/Mapbox de-facto standard:
+//! Directory layout conventions:
 //!
 //! ```text
 //! data/
-//! ├── *.pmtiles                    -> DiscoveredSource::PmTiles
-//! ├── *.mbtiles                    -> DiscoveredSource::MbTiles
-//! ├── *.tif | *.tiff | *.cog       -> DiscoveredSource::Cog (raster feature)
+//! ├── *.pmtiles                    -> DiscoveredSourceKind::PmTiles
+//! ├── *.mbtiles                    -> DiscoveredSourceKind::MbTiles
+//! ├── *.tif | *.tiff | *.cog       -> DiscoveredSourceKind::Cog
+//! ├── *.parquet | *.geoparquet     -> DiscoveredSourceKind::Parquet
+//! ├── *.fgb                        -> DiscoveredSourceKind::FlatGeobuf
 //! └── styles/<id>/style.json       -> DiscoveredStyle
 //! ```
 

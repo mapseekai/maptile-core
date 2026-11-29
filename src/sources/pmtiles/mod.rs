@@ -11,9 +11,8 @@ pub use cloud::{CloudPmtilesSource, is_cloud_url};
 pub use http::HttpPmtilesSource;
 pub use local::LocalPmtilesSource;
 
-/// Re-export of the upstream PMTiles archive writer so that downstream
-/// consumers building maptile-server admin / ingest endpoints don't need a
-/// direct `pmtiles` dep.
+/// Re-export of the upstream PMTiles archive writer so callers building
+/// archive ingest or maintenance workflows do not need a direct `pmtiles` dep.
 #[cfg(feature = "cloud")]
 pub use pmtiles::{AsyncPmTilesReader, ObjectStoreBackend};
 
@@ -99,7 +98,7 @@ fn pmt_compression_to_encoding(c: pmtiles::Compression) -> MaptileResult<TileEnc
 
 /// Header bounds and zooms do not identify tile content. Prefer the archive's
 /// storage validator and size; otherwise isolate this open generation so a
-/// reconstructed source never reuses unverifiable cold-cache entries.
+/// reconstructed source never reuses stale cached tiles.
 fn archive_content_version(path: &str, validator: Option<&str>) -> ContentVersion {
     let Some(validator) = validator.filter(|v| !v.is_empty()) else {
         return ContentVersion::new_generation();

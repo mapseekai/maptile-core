@@ -1,3 +1,5 @@
+//! Composite MVT source declarations, graph compilation, and execution limits.
+
 mod compile;
 mod read;
 #[cfg(test)]
@@ -14,13 +16,17 @@ use super::{SourceDescriptor, lifecycle::SourceSlot};
 use crate::error::{MaptileError, MaptileResult};
 pub(super) use compile::compile_graph;
 
+/// Policy governing leaf read failures inside a composite source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MemberFailurePolicy {
+    /// Fail the composite read as soon as any required leaf fails.
     #[default]
     FailFast,
+    /// Omit transient member failures and return a partial outcome when possible.
     SkipTransient,
 }
 
+/// Declarative composite source linking multiple child MVT sources.
 #[derive(Clone, Debug)]
 pub struct CompositeDeclaration {
     pub id: Arc<str>,
@@ -30,6 +36,7 @@ pub struct CompositeDeclaration {
     pub failure_policy: MemberFailurePolicy,
 }
 
+/// Depth, leaf-count, concurrency, and memory bounds for composite evaluation.
 #[derive(Clone, Copy, Debug)]
 pub struct CompositeLimits {
     pub max_depth: usize,

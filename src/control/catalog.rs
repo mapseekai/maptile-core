@@ -1,3 +1,5 @@
+//! Versioned source catalog snapshots, atomic publications, and source lifecycle updates.
+
 mod inventory;
 #[cfg(test)]
 #[path = "../../tests/control/catalog.rs"]
@@ -83,6 +85,7 @@ impl CatalogEntry {
     }
 }
 
+/// Immutable point-in-time view of registered sources and compiled composites.
 #[derive(Default)]
 pub struct CatalogSnapshot {
     owner: Arc<()>,
@@ -106,13 +109,18 @@ impl std::fmt::Debug for CatalogSnapshot {
 }
 
 impl CatalogSnapshot {
+    /// Monotonic publication generation of this snapshot.
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.generation
     }
+
+    /// Look up the [`SourceDescriptor`] registered under `id`, if present.
     pub fn describe(&self, id: &str) -> Option<&SourceDescriptor> {
         self.entries.get(id).map(|e| e.descriptor())
     }
+
+    /// Iterate over every source and composite descriptor in this snapshot.
     pub fn descriptors(&self) -> impl Iterator<Item = &SourceDescriptor> {
         self.entries.values().map(|e| e.descriptor())
     }
@@ -169,6 +177,7 @@ impl CatalogSnapshot {
     }
 }
 
+/// Staged mutation batch applied atomically by [`SourceCatalog::publish`].
 pub struct CatalogUpdate {
     base: Arc<CatalogSnapshot>,
     sources: HashMap<SourceId, Arc<SourceSlot>>,
@@ -248,12 +257,18 @@ impl CatalogUpdate {
         Ok(())
     }
 
+    /// Remove a source or composite declaration and any namespace binding for `id`.
     pub fn remove(&mut self, id: &str) {
         self.sources.remove(id);
         self.declarations.retain(|d| d.id.as_ref() != id);
         self.bindings.remove(id);
     }
 
+    /// Stage or replace a [`CompositeDeclaration`] validated at publication time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MaptileError::Config`] if `declaration.id` is invalid or reserved by discovery.
     pub fn composite(&mut self, declaration: CompositeDeclaration) -> MaptileResult<()> {
         validate_id(&declaration.id)?;
         if self.bindings.contains_key(&declaration.id) {
@@ -268,6 +283,7 @@ impl CatalogUpdate {
     }
 }
 
+/// Thread-safe registry publishing lock-free immutable [`CatalogSnapshot`] generations.
 pub struct SourceCatalog {
     current: ArcSwap<CatalogSnapshot>,
     builds: Arc<RwLock<CatalogBuildState>>,
@@ -303,10 +319,13 @@ impl SourceCatalog {
     pub(crate) fn limits(&self) -> CompositeLimits {
         self.limits
     }
+    /// Return the currently published [`CatalogSnapshot`].
     #[must_use]
     pub fn snapshot(&self) -> Arc<CatalogSnapshot> {
         self.current.load_full()
     }
+
+    /// Begin staging changes on top of the current snapshot.
     #[must_use]
     pub fn update(&self) -> CatalogUpdate {
         let base = self.snapshot();
@@ -329,6 +348,12 @@ impl SourceCatalog {
             builds: self.builds.clone(),
         }
     }
+    /// Validate composites and atomically publish `update`, returning the new generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MaptileError::Config`] on invalid composite graphs or [`MaptileError::Cancelled`]
+    /// if the catalog is already shutting down.
     pub fn publish(&self, update: CatalogUpdate) -> MaptileResult<u64> {
         let composites = compile_graph(&update.sources, &update.declarations, self.limits)?;
         let mut entries: HashMap<_, _> = update

@@ -89,8 +89,8 @@ impl CachedTile {
 }
 
 impl TileCache {
-    /// Create a new cache capped at `max_size_mb` megabytes with optional
-    /// TTL (`expiry`) and TTI (`idle_timeout`) eviction policies. `None`
+    /// Create a new cache capped at `max_size_mb` MiB (`1024 * 1024` bytes each)
+    /// with optional TTL (`expiry`) and TTI (`idle_timeout`) eviction policies. `None`
     /// on either disables that policy.
     ///
     /// `support_invalidation_closures` is enabled so [`Self::invalidate_source`]

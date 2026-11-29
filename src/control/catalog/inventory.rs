@@ -1,3 +1,5 @@
+//! Discovery inventory reconciliation for namespace-scoped [`SourceCatalog`] updates.
+
 use std::sync::atomic::AtomicBool;
 use std::{collections::HashSet, sync::Arc};
 
@@ -11,6 +13,7 @@ use crate::{
     error::{MaptileError, MaptileResult},
 };
 
+/// Dataset metadata produced by external discovery for reconciliation against a catalog namespace.
 #[derive(Clone, Debug)]
 pub struct DiscoveredDataset {
     pub id: SourceId,
@@ -18,10 +21,15 @@ pub struct DiscoveredDataset {
     pub revision: ContentVersion,
 }
 
+/// Outcome of scanning a discovery namespace, passed to [`SourceCatalog::reconcile`].
 pub enum Inventory<'a> {
+    /// Full authoritative listing of active datasets in the namespace.
     Complete(&'a [DiscoveredDataset]),
+    /// Partial listing due to transient discovery failures; keeps existing bindings missing from the slice.
     Partial(&'a [DiscoveredDataset]),
+    /// Discovery scan failed; preserves existing sources unchanged.
     Failed,
+    /// Namespace contents have not changed since the last scan.
     Unchanged,
 }
 
@@ -100,6 +108,12 @@ impl Drop for DiscoveryBuild {
 }
 
 impl SourceCatalog {
+    /// Reconcile a discovered namespace `inventory` against `expected_generation`, opening new or changed drivers via `open`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MaptileError::Config`] on conflicting IDs/namespaces, [`MaptileError::VersionChanged`]
+    /// if another update committed ahead of `expected_generation`, or errors returned by `open`.
     pub async fn reconcile<F, Fut>(
         &self,
         expected_generation: u64,

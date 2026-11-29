@@ -1,9 +1,9 @@
-//! Canonical hash primitives shared between the in-process tile cache and
-//! the cold cache. Producing all variant hashes from this module is the
-//! load-bearing invariant that prevents cold-cache poisoning.
+//! Canonical hash primitives used for [`crate::cache::TileCacheKey`].
+//! Deriving every [`StyleHash`] and [`ContentVersion`] from this module ensures
+//! incompatible style, source, or renderer revisions never collide in cache.
 
-/// Bump to invalidate every cache entry across the system. Embedded into
-/// every hash input below and every cold-cache object metadata header.
+/// Bump to invalidate every cache entry across the crate. Embedded into
+/// every hash input derived below.
 pub const CACHE_SCHEMA_VERSION: u16 = 4;
 
 /// Full 256-bit canonical style identity.

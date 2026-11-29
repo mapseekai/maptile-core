@@ -1,9 +1,8 @@
 //! Versioned, read-only MBTiles tile source.
 
 /// Re-exports of Martin's `mbtiles` crate that expose archive lifecycle
-/// operations (copy, patch, validate, metadata, zoom-window updates) so a
-/// downstream `maptile-server` admin endpoint can stay on a single
-/// `maptile-core` dependency rather than reaching into `mbtiles` directly.
+/// operations (copy, patch, validate, metadata, zoom-window updates) so callers
+/// can stay on a single `maptile-core` dependency rather than importing `mbtiles`.
 ///
 /// Tile reads themselves go through [`MbtilesSource`].
 pub mod tools {

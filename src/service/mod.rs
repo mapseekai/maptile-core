@@ -20,6 +20,7 @@ use crate::sources::{
     validate_tile_request,
 };
 
+/// Target parameters passed when requesting a tile or raster query.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadTarget<'a> {
     pub source: &'a str,
@@ -31,6 +32,7 @@ pub struct ReadTarget<'a> {
 }
 
 impl<'a> ReadTarget<'a> {
+    /// Construct a read target for `source` within cache isolation `scope`.
     #[must_use]
     pub fn new(source: &'a str, scope: &'a str) -> Self {
         Self {
@@ -41,6 +43,8 @@ impl<'a> ReadTarget<'a> {
             cancellation: None,
         }
     }
+
+    /// Pair this target with a tile coordinate to produce a [`TileRequest`].
     #[must_use]
     pub fn at(self, coord: TileCoord) -> TileRequest<'a> {
         TileRequest {
@@ -50,6 +54,7 @@ impl<'a> ReadTarget<'a> {
     }
 }
 
+/// A tile read request binding a [`ReadTarget`] to one [`TileCoord`].
 #[derive(Clone, Copy, Debug)]
 pub struct TileRequest<'a> {
     pub target: ReadTarget<'a>,
@@ -62,6 +67,7 @@ enum ReadMode {
     Export,
 }
 
+/// Request validated against a pinned [`CatalogSnapshot`] before layer dispatch.
 pub struct ValidatedTileRequest<'a> {
     request: TileRequest<'a>,
     mode: ReadMode,
@@ -81,22 +87,29 @@ impl std::fmt::Debug for ValidatedTileRequest<'_> {
 }
 
 impl<'a> ValidatedTileRequest<'a> {
+    /// Return the original [`TileRequest`].
     #[must_use]
     pub fn request(&self) -> &TileRequest<'a> {
         &self.request
     }
+
+    /// Return the resolved [`SourceDescriptor`] for the target entry.
     #[must_use]
     pub fn descriptor(&self) -> &SourceDescriptor {
         self.entry.descriptor()
     }
+
+    /// Return the pinned catalog generation observed during admission.
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.snapshot.generation()
     }
 }
 
+/// Middleware layer wrapping canonical tile reads inside [`TileStack`].
 #[async_trait::async_trait]
 pub trait TileLayer: Send + Sync + 'static {
+    /// Handle an admitted `request`, delegating downstream reads to `next`.
     async fn read(
         &self,
         request: &ValidatedTileRequest<'_>,
@@ -122,6 +135,11 @@ impl std::fmt::Debug for TileService<'_> {
 }
 
 impl TileService<'_> {
+    /// Invoke the next layer in the chain, or the canonical [`CatalogService`] read when empty.
+    ///
+    /// # Errors
+    ///
+    /// Propagates layer, cache-fill, or backend source errors.
     pub async fn read(self) -> MaptileResult<TileOutcome> {
         match self.layers.split_first() {
             Some((layer, layers)) => {
@@ -142,6 +160,7 @@ impl TileService<'_> {
     }
 }
 
+/// Composable tile-serving entry point layering middleware over [`CatalogService`].
 #[derive(Clone)]
 pub struct TileStack {
     engine: Arc<CatalogService>,
@@ -157,6 +176,7 @@ impl std::fmt::Debug for TileStack {
     }
 }
 
+/// Builder for configuring ordered [`TileLayer`] middleware on a [`TileStack`].
 pub struct TileStackBuilder {
     engine: Arc<CatalogService>,
     layers: Vec<Arc<dyn TileLayer>>,
@@ -172,10 +192,13 @@ impl std::fmt::Debug for TileStackBuilder {
 }
 
 impl TileStackBuilder {
+    /// Append a middleware layer executed after previously registered layers.
     pub fn layer(mut self, layer: impl TileLayer) -> Self {
         self.layers.push(Arc::new(layer));
         self
     }
+
+    /// Finalize the [`TileStack`] handle.
     pub fn build(self) -> TileStack {
         TileStack {
             engine: self.engine,
@@ -185,6 +208,7 @@ impl TileStackBuilder {
 }
 
 impl TileStack {
+    /// Start building a [`TileStack`] backed by `engine`.
     #[must_use]
     pub fn builder(engine: Arc<CatalogService>) -> TileStackBuilder {
         TileStackBuilder {
@@ -193,6 +217,11 @@ impl TileStack {
         }
     }
 
+    /// Execute a single online tile read through all configured layers.
+    ///
+    /// # Errors
+    ///
+    /// Returns request-validation, missing-source, cancellation, deadline, or backend errors.
     pub async fn read(&self, request: TileRequest<'_>) -> MaptileResult<TileOutcome> {
         let snapshot = self.engine.catalog().snapshot();
         let entry = snapshot.entry(request.target.source, self.engine.limits())?;
@@ -272,6 +301,13 @@ impl TileStack {
         Err(MaptileError::Unsupported("raster point query".into()))
     }
 
+    /// Export a bounded raw raster coverage from a supporting raster source.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MaptileError::InvalidRequest`] for invalid query dimensions/bounds,
+    /// [`MaptileError::Unsupported`] when the source cannot serve coverage, or
+    /// [`MaptileError::PayloadTooLarge`] if the encoded result exceeds [`MAX_COVERAGE_BYTES`].
     pub async fn raster_coverage(
         &self,
         target: ReadTarget<'_>,

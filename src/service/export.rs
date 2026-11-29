@@ -1,3 +1,5 @@
+//! Batched tile reads and snapshot-pinned cursor-based export sessions.
+
 use std::sync::Arc;
 
 use super::{
@@ -13,6 +15,11 @@ use crate::{
 };
 
 impl TileStack {
+    /// Read a batch of tiles for `coords` within a single pinned snapshot generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns validation, missing-source, or backend errors from the underlying read path.
     pub async fn read_batch(
         &self,
         target: ReadTarget<'_>,
@@ -99,12 +106,16 @@ impl TileStack {
     }
 }
 
+/// Bounded slice of tile outcomes returned by a batch or export read.
 #[derive(Clone, Debug)]
 pub struct BatchPage {
+    /// Tile outcomes aligned positionally with the consumed coordinate prefix.
     pub tiles: Vec<TileOutcome>,
+    /// Number of leading coordinates processed to produce `tiles`.
     pub consumed: usize,
 }
 
+/// Resumption token binding a sequential [`TileStack::read_export_page`] walk to one immutable revision.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExportCursor {
     revision: [u8; 32],
@@ -112,12 +123,14 @@ pub struct ExportCursor {
 }
 
 impl ExportCursor {
+    /// Zero-based index of the next unread coordinate in the caller's sequence.
     #[must_use]
     pub fn position(&self) -> usize {
         self.position
     }
 }
 
+/// Snapshot-pinned export session validating consistent multi-page reads via [`Self::read_page`].
 pub struct ExportSession<'a> {
     stack: TileStack,
     mode: ReadMode,
@@ -127,14 +140,23 @@ pub struct ExportSession<'a> {
 }
 
 impl ExportSession<'_> {
+    /// Content revision of the pinned source entry.
     #[must_use]
     pub fn revision(&self) -> ContentVersion {
         self.entry.descriptor().revision
     }
+
+    /// Catalog generation pinned when this export session opened.
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.snapshot.generation()
     }
+
+    /// Read one bounded page of `coords` under this session's pinned snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns cancellation, deadline, validation, or source read errors.
     pub async fn read_page(&self, coords: &[TileCoord]) -> MaptileResult<BatchPage> {
         bounded(self.target, &self.entry, self.read_page_inner(coords)).await
     }

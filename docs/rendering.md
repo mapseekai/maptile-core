@@ -141,7 +141,7 @@ bash scripts/ci/maptile-render-cargo.sh run --locked --features render --example
 
 | `PoolConfig` 字段 | 默认值 | 含义 |
 | --- | --- | --- |
-| `max_concurrent` | 4 | 持久渲染线程数量；传 0 时按 1 个线程处理 |
+| `max_concurrent` | 4 | 持久渲染线程数量；必须为正整数（传 0 返回 `MaptileError::Config`） |
 | `default_size` | `(512, 512)` | 工作线程创建渲染器时的初始画布尺寸 |
 | `queue_depth_per_worker` | 4 | 每个线程对应的队列容量份额，设置为正整数 |
 
