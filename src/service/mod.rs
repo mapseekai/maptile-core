@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, Span, field};
 
 use self::engine::{CatalogService, check_output};
-use crate::control::{CatalogEntry, CatalogSnapshot, SourceDescriptor};
+use crate::control::{CatalogEntry, SourceDescriptor};
 use crate::error::{MaptileError, MaptileResult};
 use crate::sources::{
     RasterPointQuery, RasterPointResponse, TileCoord, TileQuery, TileResponse,
@@ -69,11 +69,12 @@ enum ReadMode {
     Export,
 }
 
-/// Request validated against a pinned [`CatalogSnapshot`] before layer dispatch.
+/// Request validated against a pinned [`CatalogSnapshot`](crate::control::CatalogSnapshot)
+/// before layer dispatch.
 pub struct ValidatedTileRequest<'a> {
     request: TileRequest<'a>,
     mode: ReadMode,
-    snapshot: &'a CatalogSnapshot,
+    generation: u64,
     entry: &'a Arc<CatalogEntry>,
 }
 
@@ -83,7 +84,7 @@ impl std::fmt::Debug for ValidatedTileRequest<'_> {
             .field("source", &self.request.target.source)
             .field("scope", &self.request.target.scope)
             .field("coord", &self.request.coord)
-            .field("generation", &self.snapshot.generation())
+            .field("generation", &self.generation)
             .finish_non_exhaustive()
     }
 }
@@ -104,7 +105,7 @@ impl<'a> ValidatedTileRequest<'a> {
     /// Return the pinned catalog generation observed during admission.
     #[must_use]
     pub fn generation(&self) -> u64 {
-        self.snapshot.generation()
+        self.generation
     }
 }
 
@@ -236,7 +237,7 @@ impl TileStack {
         );
         observe_read(&span, async {
             let entry = snapshot.entry(request.target.source, self.engine.limits())?;
-            self.dispatch(&snapshot, &entry, request, ReadMode::Online)
+            self.dispatch(snapshot.generation(), &entry, request, ReadMode::Online)
                 .await
         })
         .await
@@ -244,7 +245,7 @@ impl TileStack {
 
     async fn dispatch(
         &self,
-        snapshot: &CatalogSnapshot,
+        generation: u64,
         entry: &Arc<CatalogEntry>,
         request: TileRequest<'_>,
         mode: ReadMode,
@@ -258,7 +259,7 @@ impl TileStack {
             }
             .at(request.coord),
             mode,
-            snapshot,
+            generation,
             entry,
         };
         bounded(request.target, entry, self.read_pinned(&pinned)).await
@@ -409,7 +410,7 @@ mod debug_tests {
     use super::*;
     use crate::{
         cache::TileCache,
-        control::{CatalogUpdate, SourceCatalog},
+        control::{CatalogSnapshot, CatalogUpdate, SourceCatalog},
         sources::raster_coverage::CoverageResponse,
         styles::LocalStyleStore,
     };

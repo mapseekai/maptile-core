@@ -41,6 +41,7 @@ struct Driver {
     info: TileInfo,
     raster_style: bool,
     calls: AtomicUsize,
+    stops: AtomicUsize,
     hold: Option<Arc<Notify>>,
 }
 impl Driver {
@@ -52,6 +53,7 @@ impl Driver {
             info: MVT,
             raster_style: false,
             calls: AtomicUsize::new(0),
+            stops: AtomicUsize::new(0),
             hold: None,
         }
     }
@@ -92,6 +94,10 @@ impl TileDriver for Driver {
                 last_modified: None,
             }
         }))
+    }
+
+    fn stop_admission(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
     }
 }
 fn engine(driver: Arc<Driver>) -> Arc<CatalogService> {
@@ -838,6 +844,32 @@ async fn an_old_export_flight_does_not_block_a_republished_revision() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn export_session_releases_unrelated_retired_drivers() {
+    let service = engine(Arc::new(Driver::new(
+        "sample",
+        "v1",
+        Bytes::from_static(b"target"),
+    )));
+    let unrelated = Arc::new(Driver::new("unrelated", "v1", Bytes::new()));
+    let mut update = service.catalog().update();
+    update.put(unrelated.clone()).unwrap();
+    let generation = service.catalog().publish(update).unwrap();
+
+    let stack = TileStack::builder(service.clone()).build();
+    let export = stack
+        .begin_export(ReadTarget::new("sample", "public"))
+        .unwrap();
+    let mut update = service.catalog().update();
+    update.remove("unrelated");
+    service.catalog().publish(update).unwrap();
+
+    assert_eq!(unrelated.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(export.generation(), generation);
+    let page = export.read_page(&[ORIGIN]).await.unwrap();
+    assert_eq!(page.tiles[0].tile().unwrap().data, &b"target"[..]);
 }
 
 #[tokio::test]

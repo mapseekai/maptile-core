@@ -278,7 +278,6 @@ impl PostgresOutDbRasterSource {
         base_style: EffectiveStyle,
     ) -> MaptileResult<Option<TileResponse>> {
         crate::transport::run_blocking(move || {
-            let output_format = TileFormat::from(base_style.format);
             let tile_bounds = [min_x, min_y, max_x, max_y];
             let mut composite: Option<RgbaImage> = None;
 
@@ -299,24 +298,14 @@ impl PostgresOutDbRasterSource {
 
                 // Tile bounds == source bounds here, so the edge-mask
                 // fast-path triggers (no per-pixel work).
-                let encoded = pipeline::render(&warped, tile_size, &base_style, tile_bounds)?;
+                let rendered = pipeline::render(&warped, tile_size, &base_style, tile_bounds)?;
                 drop(dataset_guard);
 
-                // Decode the selected image format to RGBA so we can composite. For the
-                // common single-asset case we short-circuit below and
-                // return the encoded tile directly without decoding.
                 if entries.len() == 1 {
-                    return Ok(Some(TileResponse {
-                        data: Bytes::from(encoded),
-                        info: TileInfo {
-                            format: output_format,
-                            encoding: TileEncoding::Internal,
-                        },
-                        last_modified: None,
-                    }));
+                    return Ok(Some(rendered));
                 }
 
-                let img = image::load_from_memory(&encoded)
+                let img = image::load_from_memory(&rendered.data)
                     .map_err(|e| backend_err(format!("decode rendered tile: {e}")))?
                     .to_rgba8();
 
@@ -341,7 +330,7 @@ impl PostgresOutDbRasterSource {
             Ok(Some(TileResponse {
                 data: encoded,
                 info: TileInfo {
-                    format: output_format,
+                    format: TileFormat::from(base_style.format),
                     encoding: TileEncoding::Internal,
                 },
                 last_modified: None,

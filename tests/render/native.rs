@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures::future::join_all;
 use image::{DynamicImage, GenericImageView, ImageFormat};
+use maptile_core::error::MaptileError;
 use maptile_core::render::{
     GeoPoint, MapLibreRenderer, MarkerOverlay, OverlayItem, PoolConfig, RenderFormat,
-    RenderRequest, RendererPool,
+    RenderRequest, RenderRequestError, RendererPool,
     maplibre_file_source::{
         FileSourceType, ResourceKind, ResourceRequest, Response, TokioFileSource,
         register_tokio_file_source,
@@ -167,6 +168,27 @@ fn assert_visible_png(bytes: &[u8], dimensions: (u32, u32)) -> image::RgbaImage 
         "rendered PNG should contain visible non-uniform RGBA pixels"
     );
     decoded
+}
+
+#[test]
+fn direct_renderer_rejects_zero_dimensions_and_remains_usable() {
+    let mut renderer = MapLibreRenderer::new(64, 48, 1.0).unwrap();
+    let zero_dimension = RenderRequestError::ZeroDimension.to_string();
+
+    let zero_width = request(STYLE, 0, 48, 1, RenderFormat::Png);
+    assert!(matches!(
+        renderer.render_rgba(&zero_width),
+        Err(MaptileError::Render(message)) if message == zero_dimension
+    ));
+    let zero_height = request(STYLE, 64, 0, 1, RenderFormat::Png);
+    assert!(matches!(
+        renderer.render(&zero_height),
+        Err(MaptileError::Render(message)) if message == zero_dimension
+    ));
+
+    let valid = request(STYLE, 48, 32, 1, RenderFormat::Png);
+    let rendered = renderer.render(&valid).unwrap();
+    assert_eq!(decode(&rendered.bytes).dimensions(), (48, 32));
 }
 
 #[test]

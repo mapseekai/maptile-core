@@ -267,9 +267,9 @@ impl DriverState {
     pub(super) fn stop(&self) {
         self.stop_once.call_once(|| {
             self.revoked.cancel();
-            if let Ok(guard) = self.driver.lock()
-                && let Some(driver) = guard.as_ref()
-            {
+            // The driver's callback can reenter the catalog and resolve this driver.
+            let driver = self.driver.lock().ok().and_then(|guard| guard.clone());
+            if let Some(driver) = driver {
                 driver.stop_admission();
             }
         });
@@ -392,13 +392,21 @@ pub(super) fn track_driver(
 }
 
 #[cfg(test)]
-mod poison_tests {
+mod driver_tests {
     use super::*;
     use crate::control::{SourceCapabilities, TileDriver};
     use crate::sources::SourceKind;
     use async_trait::async_trait;
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    };
 
-    struct DummyDriver;
+    #[derive(Default)]
+    struct DummyDriver {
+        state_at_stop: OnceLock<Weak<DriverState>>,
+        saw_unlocked_driver: AtomicBool,
+    }
 
     #[async_trait]
     impl TileDriver for DummyDriver {
@@ -423,14 +431,34 @@ mod poison_tests {
         ) -> MaptileResult<Option<crate::sources::TileResponse>> {
             Ok(None)
         }
+        fn stop_admission(&self) {
+            if let Some(state) = self.state_at_stop.get().and_then(Weak::upgrade) {
+                self.saw_unlocked_driver
+                    .store(state.driver.try_lock().is_ok(), Ordering::Relaxed);
+            }
+        }
         async fn drain(&self) -> MaptileResult<()> {
             Ok(())
         }
     }
 
     #[test]
+    fn stop_admission_runs_with_driver_mutex_unlocked() {
+        let driver = Arc::new(DummyDriver::default());
+        let instance = DriverInstance::new(driver.clone(), driver.descriptor());
+        driver
+            .state_at_stop
+            .set(Arc::downgrade(&instance.state))
+            .unwrap();
+
+        instance.stop();
+
+        assert!(driver.saw_unlocked_driver.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn poisoned_health_panics_on_use_and_drop_guards_do_not_abort() {
-        let driver: Arc<dyn TileDriver> = Arc::new(DummyDriver);
+        let driver: Arc<dyn TileDriver> = Arc::new(DummyDriver::default());
         let instance = DriverInstance::new(driver.clone(), driver.descriptor());
         let state_for_poison = instance.state.clone();
         let _ = std::thread::spawn(move || {
