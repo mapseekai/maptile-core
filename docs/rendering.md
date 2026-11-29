@@ -161,7 +161,7 @@ bash scripts/ci/maptile-render-cargo.sh run --locked --features render --example
 
 每次切片请求通过 `TileQuery.style` 提供 `EffectiveStyle`。应用先用 `RasterStyle::from_json` 或 `from_value` 解析 Raster Style 文档，再通过 `EffectiveStyle::from_raster_style` 取得可用于查询和缓存的样式。选择波段、渲染器、拉伸、色带、重采样和输出参数时，以所用数据和样式声明为准。
 
-`EffectiveStyle` 保存样式文档、瓦片尺寸、输出格式和样式散列；COG 适配器将其传给 async-geotiff，并在 `TileResponse.info` 中记录实际 PNG、WebP 或 JPEG 格式。实现见 [`style/resolve.rs`](../src/raster/style/resolve.rs)、[`agtiff_style.rs`](../src/raster/agtiff_style.rs) 与 [`cog.rs`](../src/sources/raster/cog.rs)。
+COG 适配器用 async-geotiff 编译样式文档，支持 PNG 和无损 WebP。选择 WebP 时，在样式的 `raster:tile` 中设置 `"lossless": true`。`TileResponse.info.format` 记录渲染时采用的格式。实现见 [`agtiff_style.rs`](../src/raster/agtiff_style.rs) 与 [`cog.rs`](../src/sources/raster/cog.rs)。
 
 配置 COG 时，同时准备以下资源：
 

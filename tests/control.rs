@@ -518,6 +518,77 @@ async fn empty_is_present_no_tile_is_absent_and_transient_skip_is_partial() {
     assert_eq!(failures[0].source.as_ref(), "fail");
 }
 
+#[cfg(feature = "metrics")]
+#[tokio::test]
+async fn registry_conflicts_preserve_tile_reads() {
+    const CHILD: &str = "MAPTILE_TEST_METRIC_CONFLICT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "registry_conflicts_preserve_tile_reads",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    for (name, labels) in [
+        (
+            "maptile_tile_cache_requests_total",
+            &["cache", "result", "zoom"][..],
+        ),
+        (
+            "maptile_composite_member_failures_total",
+            &["source", "reason"][..],
+        ),
+    ] {
+        let host_counter =
+            prometheus::IntCounterVec::new(prometheus::Opts::new(name, "host counter"), labels)
+                .unwrap();
+        prometheus::register(Box::new(host_counter)).unwrap();
+    }
+
+    let data = tile("roads", 1);
+    let sources = [
+        composition_source("ok", &["roads"], Ok(Some(data.clone()))),
+        composition_source(
+            "fail",
+            &["rivers"],
+            Err(MaptileError::SourceUnavailable("fail".into())),
+        ),
+    ];
+    let stack = composition_stack(
+        &sources,
+        &[decl(
+            "partial",
+            &["ok", "fail"],
+            DuplicateLayer::Error,
+            MemberFailurePolicy::SkipTransient,
+        )],
+        CompositeLimits::default(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            present_data(stack_read(&stack, "ok", 0).await.unwrap()),
+            data
+        );
+        assert!(matches!(
+            stack_read(&stack, "partial", 0).await.unwrap(),
+            TileOutcome::Partial { tile: Some(_), .. }
+        ));
+    }
+}
+
 #[tokio::test]
 async fn nested_policy_and_total_limit_are_preserved() {
     let sources = [

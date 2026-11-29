@@ -2,7 +2,7 @@
 //!
 //! [`AsyncCogSource`] reads local files, HTTP(S) URLs, or injected object stores
 //! and renders Web Mercator tiles. Each request supplies a resolved Raster Style
-//! through [`TileQuery::style`], including its PNG, WebP, or JPEG output format.
+//! through [`TileQuery::style`], with PNG or lossless WebP output.
 //! [`crate::raster::agtiff_style::to_tile_style`] adapts that style for the tiler.
 //!
 //! [`AsyncCogSourceConfig`] accepts a shared decoded-block cache and a content
@@ -31,7 +31,7 @@ use super::{
 use crate::cache::ContentVersion;
 use crate::error::{MaptileError, MaptileResult};
 use crate::io::file_stamp::FileStamp;
-use crate::raster::agtiff_style::to_tile_style;
+use crate::raster::agtiff_style::{rendered_tile_info, to_tile_style};
 use crate::sources::{
     RasterPointQuery, RasterPointResponse, SourceKind, TileCoord, TileEncoding, TileFormat,
     TileInfo, TileQuery, TileResponse, TileSource, request::validate_source_request,
@@ -39,15 +39,6 @@ use crate::sources::{
 
 fn backend_err(msg: String) -> MaptileError {
     MaptileError::BackendMsg(msg)
-}
-
-fn out_tile_format(f: crate::raster::style::RasterOutputFormat) -> TileFormat {
-    use crate::raster::style::RasterOutputFormat as F;
-    match f {
-        F::Png => TileFormat::Png,
-        F::Webp => TileFormat::Webp,
-        F::Jpeg => TileFormat::Jpeg,
-    }
 }
 
 fn reader_config(source_id: &str, block_cache: &Arc<BlockCache>) -> ReaderConfig {
@@ -337,7 +328,6 @@ impl TileSource for AsyncCogSource {
         })?;
         // Validate the renderer's supported capabilities before reading pixels.
         let tile_style = to_tile_style(style)?;
-        let out_format = out_tile_format(style.format);
         self.jobs.admit()?;
 
         // Map an empty tiler result to TileNotFound so the application can
@@ -364,10 +354,7 @@ impl TileSource for AsyncCogSource {
 
         Ok(TileResponse {
             data: tile,
-            info: TileInfo {
-                format: out_format,
-                encoding: TileEncoding::Internal,
-            },
+            info: rendered_tile_info(&tile_style),
             last_modified: None,
         })
     }
