@@ -277,7 +277,11 @@ impl DriverState {
     }
 
     pub(super) fn stop(&self) {
-        self.stop_once.call_once(|| {
+        self.stop_once.call_once_force(|once| {
+            // Revocation precedes the hook, so a failed hook still counts as an attempt.
+            if once.is_poisoned() {
+                return;
+            }
             self.revoked.cancel();
             // The driver's callback can reenter the catalog and resolve this driver.
             let driver = self.driver.lock().ok().and_then(|guard| guard.clone());
@@ -421,6 +425,7 @@ mod driver_tests {
     struct DummyDriver {
         state_at_stop: OnceLock<Weak<DriverState>>,
         saw_unlocked_driver: AtomicBool,
+        panic_on_stop: bool,
     }
 
     #[async_trait]
@@ -447,6 +452,7 @@ mod driver_tests {
             Ok(None)
         }
         fn stop_admission(&self) {
+            assert!(!self.panic_on_stop, "test stop hook panic");
             if let Some(state) = self.state_at_stop.get().and_then(Weak::upgrade) {
                 self.saw_unlocked_driver
                     .store(state.driver.try_lock().is_ok(), Ordering::Relaxed);
@@ -469,6 +475,24 @@ mod driver_tests {
         instance.stop();
 
         assert!(driver.saw_unlocked_driver.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn dropping_driver_after_stop_hook_panics_does_not_panic() {
+        let driver = Arc::new(DummyDriver {
+            panic_on_stop: true,
+            ..DummyDriver::default()
+        });
+        let instance = DriverInstance::new(driver.clone(), driver.descriptor());
+        let state = instance.state.clone();
+        let stop = std::thread::spawn(move || state.stop()).join();
+        let revoked = instance.revoked.is_cancelled();
+
+        drop(instance);
+
+        let panic = stop.expect_err("the test driver stop hook should panic");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"test stop hook panic"));
+        assert!(revoked);
     }
 
     #[test]
