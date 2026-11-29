@@ -52,7 +52,7 @@ pub(super) struct DriverState {
     pub(super) descriptor: SourceDescriptor,
     driver: Mutex<Option<Arc<dyn TileDriver>>>,
     health: Mutex<Health>,
-    pub(super) unconfirmed: std::sync::atomic::AtomicBool,
+    unconfirmed: std::sync::atomic::AtomicBool,
     pub(super) revoked: CancellationToken,
     in_use: Arc<RwLock<()>>,
 }
@@ -264,6 +264,18 @@ impl DriverState {
             .ok_or(MaptileError::Cancelled)
     }
 
+    pub(super) fn is_drained(&self) -> bool {
+        // Drain can hold this lock while the driver destructor updates the catalog.
+        let Ok(_shared) = self.in_use.try_read() else {
+            return false;
+        };
+        self.driver
+            .lock()
+            .expect("driver state mutex poisoned")
+            .is_none()
+            && !self.unconfirmed.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub(super) fn stop(&self) {
         self.stop_once.call_once(|| {
             self.revoked.cancel();
@@ -286,10 +298,13 @@ impl DriverState {
                 self.descriptor.id
             )));
         }
-        self.driver
+        let driver = self
+            .driver
             .lock()
             .expect("driver state mutex poisoned")
             .take();
+        // The driver's destructor can reenter the catalog.
+        drop(driver);
         Ok(())
     }
 }
@@ -359,7 +374,7 @@ fn start_cleanup_runtime(thread: std::thread::Builder) -> std::io::Result<tokio:
 }
 
 pub(super) struct RegisteredDriver {
-    owner: Weak<DriverInstance>,
+    pub(super) owner: Weak<DriverInstance>,
     // Shutdown can join a retirement after the last snapshot or staging update disappears.
     pub(super) state: Arc<DriverState>,
 }

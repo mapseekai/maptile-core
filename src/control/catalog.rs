@@ -332,13 +332,7 @@ impl SourceCatalog {
         self.slots
             .lock()
             .expect("catalog slots mutex poisoned")
-            .retain(|_, slot| {
-                slot.state.driver().is_ok()
-                    || slot
-                        .state
-                        .unconfirmed
-                        .load(std::sync::atomic::Ordering::Acquire)
-            });
+            .retain(|_, slot| !slot.state.is_drained());
         CatalogUpdate {
             sources: base.sources.clone(),
             declarations: base.declarations.clone(),
@@ -421,9 +415,13 @@ impl SourceCatalog {
         {
             let slots = self.slots.lock().expect("catalog slots mutex poisoned");
             self.current.load().stopping.cancel();
-            let states: Vec<_> = slots.values().map(|entry| entry.state.clone()).collect();
+            let drivers: Vec<_> = slots
+                .values()
+                .map(|entry| (entry.state.clone(), entry.owner.upgrade()))
+                .collect();
             drop(slots);
-            for state in states {
+            // Stop hooks can release the last external owner of a retired driver.
+            for (state, _) in &drivers {
                 state.stop();
             }
         }
