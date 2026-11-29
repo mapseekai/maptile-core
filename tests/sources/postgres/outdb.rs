@@ -4,9 +4,9 @@ use super::common;
 use maptile_core::{
     cache::CacheZoomRange,
     error::MaptileError,
-    raster::style::EffectiveStyle,
+    raster::style::{EffectiveStyle, RasterOutputFormat},
     sources::{
-        TileCoord, TileQuery, TileSource,
+        TileCoord, TileFormat, TileQuery, TileSource,
         postgres::{
             PoolSettings, PostgresOutDbRasterConfig, PostgresOutDbRasterSource, PostgresPool,
         },
@@ -102,17 +102,23 @@ async fn quoted_schema_and_function_render_real_raster() {
         .prepare(source.tile_query())
         .await
         .expect("quoted names prepare");
-    let style=EffectiveStyle::from_raster_style(raster_style::Style::from_value(serde_json::json!({
+    let mut style=EffectiveStyle::from_raster_style(raster_style::Style::from_value(serde_json::json!({
         "extensions":["https://mapseekai.github.io/raster-style/extensions/raster/tile/v1.0.0/schema.json"],
         "version":"3.0","renderer":{"type":"rgb","bidx":[1,2,3]},
         "raster:tile":{"format":"png","tilesize":64}
     })).unwrap()).unwrap();
+    style.format = RasterOutputFormat::Webp;
     let coord = TileCoord { z: 0, x: 0, y: 0 };
     let query = TileQuery {
         style: Some(&style),
         ..Default::default()
     };
     let tile = source.get_tile(coord, Some(&query)).await.unwrap();
+    assert_eq!(
+        image::guess_format(&tile.data).unwrap(),
+        image::ImageFormat::Png
+    );
+    assert_eq!(tile.info.format, TileFormat::Png);
     let image = image::load_from_memory(&tile.data).unwrap().to_rgba8();
     assert_eq!(image.dimensions(), (64, 64));
     assert_eq!(image.get_pixel(32, 32).0, [50, 100, 150, 255]);
@@ -121,6 +127,7 @@ async fn quoted_schema_and_function_render_real_raster() {
         .await
         .unwrap();
     assert_eq!(batch[0].data, tile.data);
+    assert_eq!(batch[0].info.format, tile.info.format);
     for x in [0, 1] {
         assert!(matches!(
             source

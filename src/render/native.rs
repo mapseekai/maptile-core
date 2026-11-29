@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use maplibre_native::{CameraUpdate, ImageRendererBuilder, LatLng, Size, Static};
 
 use crate::error::{MaptileError, MaptileResult};
-use crate::render::types::{RenderRequest, RenderedImage};
+use crate::render::types::{RenderRequest, RenderRequestError, RenderedImage};
 
 #[cfg(feature = "render-bench")]
 static RENDERER_CONSTRUCTIONS: AtomicU64 = AtomicU64::new(0);
@@ -96,7 +96,7 @@ pub(crate) fn postprocess_image(
 pub struct MapLibreRenderer {
     renderer: Option<maplibre_native::ImageRenderer<Static>>,
     pixel_ratio: f32,
-    current_size: (u32, u32),
+    current_size: (NonZeroU32, NonZeroU32),
     loaded_style_hash: Option<blake3::Hash>,
     native_render_calls: usize,
 }
@@ -166,7 +166,7 @@ impl MapLibreRenderer {
         Ok(Self {
             renderer: Some(renderer),
             pixel_ratio,
-            current_size: (width.get(), height.get()),
+            current_size: (width, height),
             loaded_style_hash: None,
             native_render_calls: 0,
         })
@@ -198,10 +198,7 @@ impl MapLibreRenderer {
         if self.native_render_calls >= MAX_NATIVE_RENDER_CALLS {
             self.loaded_style_hash = None;
         }
-        let width = NonZeroU32::new(self.current_size.0)
-            .expect("MapLibreRenderer current width is always non-zero");
-        let height = NonZeroU32::new(self.current_size.1)
-            .expect("MapLibreRenderer current height is always non-zero");
+        let (width, height) = self.current_size;
         let pixel_ratio = self.pixel_ratio;
         prepare_renderer_slot(&mut self.renderer, &mut self.native_render_calls, || {
             Self::build_renderer(width, height, pixel_ratio, "reconstruction")
@@ -235,16 +232,17 @@ impl MapLibreRenderer {
         &mut self,
         request: &RenderRequest,
     ) -> MaptileResult<maplibre_native::Image> {
+        let width = NonZeroU32::new(request.width).ok_or(RenderRequestError::ZeroDimension)?;
+        let height = NonZeroU32::new(request.height).ok_or(RenderRequestError::ZeroDimension)?;
         self.prepare_renderer()?;
         self.ensure_style(&request.style_json)?;
 
-        let size = (request.width, request.height);
-        if size != self.current_size {
+        if (width, height) != self.current_size {
             self.renderer_mut().set_map_size(Size {
-                width: request.width,
-                height: request.height,
+                width: width.get(),
+                height: height.get(),
             });
-            self.current_size = size;
+            self.current_size = (width, height);
         }
 
         let camera = CameraUpdate::new()
@@ -270,6 +268,10 @@ impl MapLibreRenderer {
 
     /// Render the given request synchronously. **Blocking** — use it only on
     /// the renderer's owning thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns a render error if either dimension is zero or native rendering fails.
     pub fn render_rgba(&mut self, request: &RenderRequest) -> MaptileResult<(Vec<u8>, u32, u32)> {
         let image = self.render_image(request)?;
         let width = image.as_image().width();
@@ -279,6 +281,10 @@ impl MapLibreRenderer {
 
     /// Render and encode in one shot. If `request.overlay_items` is non-empty,
     /// the items are painted on a mutable copy before encoding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for zero dimensions, native rendering failures, or encoding failures.
     pub fn render(&mut self, request: &RenderRequest) -> MaptileResult<RenderedImage> {
         let image = self.render_image(request)?;
         postprocess_image(image.as_image(), request)

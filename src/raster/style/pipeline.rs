@@ -9,14 +9,18 @@ use gdal::Dataset;
 use ndarray::{Array2, Array3};
 
 use super::EffectiveStyle;
-use crate::error::{MaptileError, MaptileResult};
+use crate::{
+    error::{MaptileError, MaptileResult},
+    raster::agtiff_style::{render_error, rendered_tile_info},
+    sources::TileResponse,
+};
 
 pub fn render(
     dataset: &Dataset,
     tile_size: u32,
     style: &EffectiveStyle,
     bounds_3857: [f64; 4],
-) -> MaptileResult<Vec<u8>> {
+) -> MaptileResult<TileResponse> {
     // The GDAL warp has already consumed source NoData into NaN. Reapplying a
     // numeric sentinel after interpolation could discard a valid interpolated value.
     let mut document = style.raster_style().as_value().clone();
@@ -79,9 +83,12 @@ pub fn render(
         crs: Crs::epsg(3857),
         transform: GeoTransform::from_gdal(&transform),
     };
-    async_geotiff::render::render(&image, &compiled)
-        .map(|bytes| bytes.to_vec())
-        .map_err(crate::raster::agtiff_style::render_error)
+    let data = async_geotiff::render::render(&image, &compiled).map_err(render_error)?;
+    Ok(TileResponse {
+        data,
+        info: rendered_tile_info(&tile_style),
+        last_modified: None,
+    })
 }
 
 /// GDAL's convenience wrapper fixes bilinear; choose the document's warp kernel.
@@ -215,9 +222,10 @@ mod tests {
             .set_geo_transform(&dataset.geo_transform().unwrap())
             .unwrap();
         reproject(&dataset, &warped, &style).unwrap();
-        let bytes = render(&warped, 64, &style, [0., -64., 64., 0.]).unwrap();
-        assert_eq!(&bytes[8..12], b"WEBP");
-        let pixels = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        let rendered = render(&warped, 64, &style, [0., -64., 64., 0.]).unwrap();
+        assert_eq!(&rendered.data[8..12], b"WEBP");
+        assert_eq!(rendered.info.format, crate::sources::TileFormat::Webp);
+        let pixels = image::load_from_memory(&rendered.data).unwrap().to_rgba8();
         assert_eq!(pixels.get_pixel(0, 0).0, [0, 0, 0, 0]);
         assert_eq!(pixels.get_pixel(1, 0).0, [128, 128, 128, 128]);
     }

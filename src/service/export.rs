@@ -1,4 +1,4 @@
-//! Batched tile reads and snapshot-pinned cursor-based export sessions.
+//! Batched tile reads and cursor-based export sessions.
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     cache::ContentVersion,
-    control::{CatalogEntry, CatalogSnapshot},
+    control::CatalogEntry,
     core::response::TileOutcome,
     error::{MaptileError, MaptileResult},
     sources::{MAX_TILE_BATCH_BYTES, MAX_TILE_BATCH_COORDS, TileCoord, validate_tile_request},
@@ -100,7 +100,7 @@ impl TileStack {
             stack: self.clone(),
             mode,
             target,
-            snapshot,
+            generation: snapshot.generation(),
             entry,
         })
     }
@@ -130,12 +130,12 @@ impl ExportCursor {
     }
 }
 
-/// Snapshot-pinned export session validating consistent multi-page reads via [`Self::read_page`].
+/// Export session pinned to the target entry and its catalog generation.
 pub struct ExportSession<'a> {
     stack: TileStack,
     mode: ReadMode,
     target: ReadTarget<'a>,
-    snapshot: Arc<CatalogSnapshot>,
+    generation: u64,
     entry: Arc<CatalogEntry>,
 }
 
@@ -149,10 +149,10 @@ impl ExportSession<'_> {
     /// Catalog generation pinned when this export session opened.
     #[must_use]
     pub fn generation(&self) -> u64 {
-        self.snapshot.generation()
+        self.generation
     }
 
-    /// Read one bounded page of `coords` under this session's pinned snapshot.
+    /// Read one bounded page of `coords` from the pinned entry.
     ///
     /// # Errors
     ///
@@ -200,7 +200,7 @@ impl ExportSession<'_> {
                 }
                 .at(coord),
                 mode: self.mode,
-                snapshot: &self.snapshot,
+                generation: self.generation,
                 entry: &self.entry,
             };
             let outcome = self.stack.read_pinned(&pinned).await?;
