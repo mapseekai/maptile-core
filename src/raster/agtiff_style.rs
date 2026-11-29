@@ -1,9 +1,10 @@
 //! Pass the complete Raster Style document to async-geotiff's native renderer.
 
-use async_geotiff::style::TileStyle;
+use async_geotiff::style::{TileFormat as AgTileFormat, TileStyle};
 
 use crate::error::{MaptileError, MaptileResult};
 use crate::raster::style::EffectiveStyle;
+use crate::sources::{TileEncoding, TileFormat, TileInfo};
 
 pub fn to_tile_style(style: &EffectiveStyle) -> MaptileResult<TileStyle> {
     TileStyle::from_raster_style(style.raster_style())
@@ -43,6 +44,17 @@ pub(crate) fn to_mosaic_tile_style(
         .map_err(|error| MaptileError::InvalidStyle(error.to_string()))?;
     TileStyle::from_raster_style(&document)
         .map_err(|error| MaptileError::InvalidStyle(error.to_string()))
+}
+
+pub(crate) fn rendered_tile_info(style: &TileStyle) -> TileInfo {
+    TileInfo {
+        format: match style.format() {
+            AgTileFormat::Png => TileFormat::Png,
+            AgTileFormat::Webp => TileFormat::Webp,
+            AgTileFormat::Jpeg => TileFormat::Jpeg,
+        },
+        encoding: TileEncoding::Internal,
+    }
 }
 
 pub(crate) fn render_error(error: async_geotiff::error::AgError) -> MaptileError {

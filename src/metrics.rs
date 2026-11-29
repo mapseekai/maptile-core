@@ -9,13 +9,13 @@
 //!   coordinates, with a `zoom` label. Counts each online [`crate::service::TileStack`]
 //!   cache lookup and each successful [`crate::cache::TileCache::get_or_insert`] call.
 //!
-//! All metrics are registered against the default Prometheus registry
-//! via `register_int_counter_vec!` on first access (`LazyLock`).
-//! Adapter crates can scrape them via `prometheus::default_registry()`.
+//! Metrics attempt registration with the default Prometheus registry on first access.
+//! If a collector conflicts, the library logs a warning and keeps counting locally.
+//! Successfully registered counters are available via `prometheus::default_registry()`.
 
 use std::sync::LazyLock;
 
-use prometheus::{IntCounterVec, register_int_counter_vec};
+use prometheus::{IntCounterVec, Opts};
 
 /// Cache lookups WITHOUT zoom dimension.
 ///
@@ -23,12 +23,11 @@ use prometheus::{IntCounterVec, register_int_counter_vec};
 /// - `cache`: cache type (e.g. "sprite", "font", "style")
 /// - `result`: "hit" | "miss"
 pub static CACHE_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    register_int_counter_vec!(
+    register_counter_vec(
         "maptile_cache_requests_total",
         "maptile-core cache lookups, labeled by cache type and hit/miss result",
-        &["cache", "result"]
+        &["cache", "result"],
     )
-    .expect("static cache metric definition is valid")
 });
 
 /// Cache lookups WITH zoom dimension.
@@ -38,13 +37,21 @@ pub static CACHE_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
 /// - `result`: "hit" | "miss"
 /// - `zoom`: pre-rendered string from [`ZOOM_LABELS`]
 pub static TILE_CACHE_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    register_int_counter_vec!(
+    register_counter_vec(
         "maptile_tile_cache_requests_total",
         "maptile-core tile-coordinate cache lookups, labeled by cache type, hit/miss result, and zoom",
-        &["cache", "result", "zoom"]
+        &["cache", "result", "zoom"],
     )
-    .expect("static tile cache metric definition is valid")
 });
+
+pub(crate) fn register_counter_vec(name: &str, help: &str, labels: &[&str]) -> IntCounterVec {
+    let counter = IntCounterVec::new(Opts::new(name, help), labels)
+        .expect("built-in Prometheus counter definitions are valid");
+    if let Err(error) = prometheus::register(Box::new(counter.clone())) {
+        tracing::warn!(metric = name, %error, "Prometheus counter was not registered");
+    }
+    counter
+}
 
 /// Pre-rendered zoom labels indexed by zoom level (0..=30).
 /// `with_label_values` requires `&str`, so keeping these as static
@@ -70,11 +77,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metrics_register_without_panic() {
-        // Force LazyLock initialization. If `register_int_counter_vec!`
-        // failed (typo, label conflict), the .expect() would panic here.
-        let _ = &*CACHE_REQUESTS_TOTAL;
-        let _ = &*TILE_CACHE_REQUESTS_TOTAL;
+    fn cache_metrics_are_scraped_by_default() {
+        CACHE_REQUESTS_TOTAL
+            .with_label_values(&["test", "hit"])
+            .inc();
+        TILE_CACHE_REQUESTS_TOTAL
+            .with_label_values(&["test", "hit", "0"])
+            .inc();
+        let families = prometheus::gather();
+        for name in [
+            "maptile_cache_requests_total",
+            "maptile_tile_cache_requests_total",
+        ] {
+            assert!(families.iter().any(|family| family.name() == name));
+        }
     }
 
     #[test]

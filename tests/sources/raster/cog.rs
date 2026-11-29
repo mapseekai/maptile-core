@@ -844,8 +844,6 @@ mod raster_uint16_e2e {
 mod agtiff_cog {
     mod agtiff_cog_smoke {
         #![cfg(feature = "agtiff")]
-        //! Smoke test: AsyncCogSource opens a local COG and reports the resolved
-        //! output format (default WebP; PNG when overridden via the request style).
 
         use maptile_core::raster::style::{EffectiveStyle, RasterOutputFormat};
         use maptile_core::sources::{
@@ -929,10 +927,11 @@ mod agtiff_cog {
         }
 
         #[tokio::test]
-        async fn png_override_tile_is_png() {
+        async fn rendered_png_uses_compiled_format() {
             let src = AsyncCogSource::open(fixture()).await.expect("open COG");
-            let style = EffectiveStyle::from_raster_style(raster_style::Style::from_value(serde_json::json!({"extensions": ["https://mapseekai.github.io/raster-style/extensions/raster/tile/v1.0.0/schema.json"], "version": "3.0", "renderer": {"type": "gray", "bidx": vec![1]}, "raster:tile": {"format": RasterOutputFormat::Png, "tilesize": 512}, "resampling": {"read": maptile_core::raster::ResamplingMethod::Bilinear, "reproject": maptile_core::raster::ResamplingMethod::Bilinear}})).unwrap())
+            let mut style = EffectiveStyle::from_raster_style(raster_style::Style::from_value(serde_json::json!({"extensions": ["https://mapseekai.github.io/raster-style/extensions/raster/tile/v1.0.0/schema.json"], "version": "3.0", "renderer": {"type": "gray", "bidx": vec![1]}, "raster:tile": {"format": RasterOutputFormat::Png, "tilesize": 512}, "resampling": {"read": maptile_core::raster::ResamplingMethod::Bilinear, "reproject": maptile_core::raster::ResamplingMethod::Bilinear}})).unwrap())
     .unwrap();
+            style.format = RasterOutputFormat::Webp;
             let q = TileQuery {
                 style: Some(&style),
                 ..Default::default()
@@ -956,6 +955,15 @@ mod agtiff_cog {
                 (
                     serde_json::json!({"version": "3.0", "renderer": {"type": "gray", "index": {"name": "ndvi", "bindings": {"red": 1, "nir": 2}}}}),
                     "/renderer/index",
+                ),
+                (
+                    serde_json::json!({
+                        "version": "3.0",
+                        "extensions": [raster_style::TILE_SCHEMA_URL],
+                        "renderer": {"type": "gray", "bidx": [1]},
+                        "raster:tile": {"format": "jpeg"}
+                    }),
+                    "/raster:tile/format",
                 ),
                 (
                     serde_json::json!({"version": "3.0", "renderer": {"type": "gray", "bidx": [1]}}),

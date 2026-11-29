@@ -344,12 +344,11 @@ fn decode_member(
 fn record_failure(source: &str, kind: ErrorKind) {
     use std::sync::LazyLock;
     static FAILURES: LazyLock<prometheus::IntCounterVec> = LazyLock::new(|| {
-        prometheus::register_int_counter_vec!(
+        crate::metrics::register_counter_vec(
             "maptile_composite_member_failures_total",
             "Skipped transient composite member failures",
-            &["source", "reason"]
+            &["source", "reason"],
         )
-        .expect("metric registration")
     });
     FAILURES
         .with_label_values(&[source, &format!("{kind:?}")])

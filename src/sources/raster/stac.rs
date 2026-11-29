@@ -2,6 +2,7 @@
 
 use super::request;
 use crate::error::{MaptileError, MaptileResult};
+use crate::raster::agtiff_style::{rendered_tile_info, to_mosaic_tile_style};
 use crate::raster::style::EffectiveStyle;
 use crate::sources::{
     MosaicPixelSelection, SourceKind, TileCoord, TileEncoding, TileFormat, TileInfo, TileQuery,
@@ -319,7 +320,7 @@ impl TileSource for StacSource {
             MaptileError::InvalidRequest("canonical raster style is required".into())
         })?;
         let selection = effective_pixel_selection(query, MosaicPixelSelection::First);
-        let tile_style = crate::raster::agtiff_style::to_mosaic_tile_style(style, selection)?;
+        let tile_style = to_mosaic_tile_style(style, selection)?;
         let tile = request::render(|limiter| async {
             self.tiler
                 .clone()
@@ -339,14 +340,7 @@ impl TileSource for StacSource {
         .ok_or(MaptileError::TileNotFound(xyz.z, xyz.x, xyz.y))?;
         Ok(TileResponse {
             data: tile,
-            info: TileInfo {
-                format: match style.format {
-                    crate::raster::style::RasterOutputFormat::Png => TileFormat::Png,
-                    crate::raster::style::RasterOutputFormat::Webp => TileFormat::Webp,
-                    crate::raster::style::RasterOutputFormat::Jpeg => TileFormat::Jpeg,
-                },
-                encoding: TileEncoding::Internal,
-            },
+            info: rendered_tile_info(&tile_style),
             last_modified: None,
         })
     }
@@ -691,6 +685,66 @@ mod tests {
         assert!(!fresh.consistent_export());
         assert_eq!(reads.load(Ordering::SeqCst), 5);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn tile_reports_compiled_output_format() {
+        use crate::raster::style::{RasterOutputFormat, RasterStyle};
+        use async_geotiff::mosaic::Backend;
+        use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
+
+        let cfg = serde_json::from_value(serde_json::json!({
+            "id": "format",
+            "api_url": "https://example.invalid",
+            "collections": ["scenes"]
+        }))
+        .unwrap();
+        let mut source =
+            StacSource::open_with_search_cache(cfg, 1, Duration::from_secs(60)).unwrap();
+        let coord = TileCoord { z: 0, x: 0, y: 0 };
+        let key = Path::from("asset.tif");
+        let store = Arc::new(InMemory::new());
+        let tiff =
+            bytes::Bytes::from_static(include_bytes!("../../../tests/fixtures/cog_uint8_rgb.tif"));
+        store.put(&key, tiff.into()).await.unwrap();
+        source
+            .search
+            .results
+            .as_ref()
+            .unwrap()
+            .insert(
+                coord,
+                Arc::new(SearchResult {
+                    assets: vec![StacAsset {
+                        id: "scene".into(),
+                        href: key.to_string(),
+                        mime_type: Some("image/tiff".into()),
+                        cloud_cover: None,
+                        bbox: None,
+                    }],
+                    generation: "fixture".into(),
+                }),
+            )
+            .await;
+        source.tiler = MosaicTiler::builder(source.search.clone())
+            .backend(Backend::Store(store))
+            .build();
+
+        let document =
+            RasterStyle::from_json(r#"{"version":"3.0","renderer":{"type":"gray","bidx":[1]}}"#)
+                .unwrap();
+        let mut style = EffectiveStyle::from_raster_style(document).unwrap();
+        style.format = RasterOutputFormat::Webp;
+        let query = TileQuery {
+            style: Some(&style),
+            ..Default::default()
+        };
+        let tile = source.get_tile(coord, Some(&query)).await.unwrap();
+        assert_eq!(
+            image::guess_format(&tile.data).unwrap(),
+            image::ImageFormat::Png
+        );
+        assert_eq!(tile.info.format, TileFormat::Png);
     }
 
     #[test]

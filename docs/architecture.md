@@ -86,4 +86,4 @@ PNG/WebP 编码将 1、3、4 波段的无效 mask 像素编码为透明像素，
 
 渲染队列入队等待超时返回 `CapacityExhausted`。本地样式存储对未知样式 ID 返回 `StyleNotFound`，文件访问、大小检查与 JSON 解析失败返回带 ID、路径和底层原因的 `StyleFile`。`styles::snapshot` 读取样式时传播这一错误。 [样式与渲染](rendering.md#样式与资源地址)
 
-应用可在 `TileLayer` 中记录请求级 `tracing`。启用 `metrics` 后，`TileStack` 的在线请求每次查询规范缓存计一次命中或未命中。导出、绕过缓存的请求以及合并并发读取时的内部复查均排除在此计数外。计数器在首次访问时注册到默认 Prometheus registry，应用负责抓取和暴露。连接数、源数量和原生渲染队列容量由应用按部署预算统一配置。 [指标定义](../src/metrics.rs)
+应用可在 `TileLayer` 中记录请求级 `tracing`。启用 `metrics` 后，`TileStack` 的在线请求每次查询规范缓存计一次命中或未命中。导出、绕过缓存的请求以及合并并发读取时的内部复查均排除在此计数外。计数器在首次访问时尝试注册到默认 Prometheus registry，应用负责抓取和暴露。注册冲突会记录警告，瓦片读取继续，受冲突影响的计数器仅在库内计数。连接数、源数量和原生渲染队列容量由应用按部署预算统一配置。 [指标定义](../src/metrics.rs)

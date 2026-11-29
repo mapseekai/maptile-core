@@ -25,20 +25,11 @@ use self::footprint::{
 };
 use super::request;
 use crate::error::{MaptileError, MaptileResult};
-use crate::raster::agtiff_style::to_mosaic_tile_style;
-use crate::raster::style::RasterOutputFormat;
+use crate::raster::agtiff_style::{rendered_tile_info, to_mosaic_tile_style};
 use crate::sources::{
     MosaicPixelSelection, SourceKind, TileCoord, TileEncoding, TileFormat, TileInfo, TileQuery,
     TileResponse, TileSource, effective_pixel_selection, request::validate_source_request,
 };
-
-fn out_tile_format(f: RasterOutputFormat) -> TileFormat {
-    match f {
-        RasterOutputFormat::Png => TileFormat::Png,
-        RasterOutputFormat::Webp => TileFormat::Webp,
-        RasterOutputFormat::Jpeg => TileFormat::Jpeg,
-    }
-}
 
 /// Parse the persisted registration value using the same canonical vocabulary
 /// as requests. This is intentionally separate from the request-boundary
@@ -290,7 +281,6 @@ impl TileSource for MosaicSource {
             style,
             effective_pixel_selection(query, self.pixel_selection),
         )?;
-        let out_format = out_tile_format(style.format);
 
         let tile: Bytes = request::render(|limiter| async {
             self.tiler
@@ -313,10 +303,7 @@ impl TileSource for MosaicSource {
 
         Ok(TileResponse {
             data: tile,
-            info: TileInfo {
-                format: out_format,
-                encoding: TileEncoding::Internal,
-            },
+            info: rendered_tile_info(&tile_style),
             last_modified: None,
         })
     }

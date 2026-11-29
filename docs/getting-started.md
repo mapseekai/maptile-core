@@ -54,7 +54,7 @@ maptile-core = { git = "https://github.com/mapseekai/maptile-core.git", features
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-本地联调可以将 Git 依赖改为 `maptile-core = { path = "../maptile-core" }`。从[项目首页的完整示例](../README.md#在-rust-项目中接入)开始，将 `path` 设置为自己的归档，使用归档内存在的瓦片坐标。
+本地联调可以将 Git 依赖改为 `maptile-core = { path = "../maptile-core", features = ["pmtiles"] }`。从[项目首页的完整示例](../README.md#在-rust-项目中接入)开始，将 `PmtilesConfig.path` 指向自己的归档，并使用归档内存在的瓦片坐标。
 
 `PmtilesConfig.id` 是应用内的数据源标识，后续查询和替换操作使用同一个 ID。`serve_as: None` 使用归档声明的格式；格式转换可通过[数据源与查询](sources.md#格式与压缩编码)中介绍的转码入口完成。
 

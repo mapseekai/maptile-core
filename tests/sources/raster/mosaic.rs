@@ -835,13 +835,16 @@ mod raster_fixture;
 
 #[tokio::test]
 async fn mosaic_preserves_order_and_fills_nodata_without_gdal() {
+    use maptile_core::{raster::style::RasterOutputFormat, sources::TileFormat};
+
     let dir = tempfile::tempdir().unwrap();
     raster_fixture::write_world_tiff(&dir.path().join("a.tif"), |pixel| {
         if pixel % 256 < 128 { 0 } else { 10 }
     });
     raster_fixture::write_world_tiff(&dir.path().join("b.tif"), |_| 90);
     let store = Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
-    let style = raster_fixture::gray_png_style();
+    let mut style = raster_fixture::gray_png_style();
+    style.format = RasterOutputFormat::Webp;
     let query = TileQuery {
         style: Some(&style),
         ..Default::default()
@@ -875,6 +878,11 @@ async fn mosaic_preserves_order_and_fills_nodata_without_gdal() {
             .get_tile(TileCoord { z: 0, x: 0, y: 0 }, Some(&query))
             .await
             .unwrap();
+        assert_eq!(
+            image::guess_format(&tile.data).unwrap(),
+            image::ImageFormat::Png
+        );
+        assert_eq!(tile.info.format, TileFormat::Png);
         let rgba = image::load_from_memory(&tile.data).unwrap().to_rgba8();
         assert_eq!(rgba.get_pixel(64, 128).0, west);
         assert_eq!(rgba.get_pixel(192, 128).0, east);
