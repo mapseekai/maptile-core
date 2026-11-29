@@ -1,3 +1,5 @@
+//! Versioned source catalog snapshots, atomic publications, and source lifecycle updates.
+
 mod inventory;
 #[cfg(test)]
 #[path = "../../tests/control/catalog.rs"]
@@ -83,6 +85,7 @@ impl CatalogEntry {
     }
 }
 
+/// Immutable point-in-time view of registered sources and compiled composites.
 #[derive(Default)]
 pub struct CatalogSnapshot {
     owner: Arc<()>,
@@ -94,13 +97,30 @@ pub struct CatalogSnapshot {
     bindings: HashMap<SourceId, Binding>,
 }
 
+impl std::fmt::Debug for CatalogSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogSnapshot")
+            .field("generation", &self.generation)
+            .field("sources_len", &self.sources.len())
+            .field("entries_len", &self.entries.len())
+            .field("declarations_len", &self.declarations.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl CatalogSnapshot {
+    /// Monotonic publication generation of this snapshot.
+    #[must_use]
     pub fn generation(&self) -> u64 {
         self.generation
     }
+
+    /// Look up the [`SourceDescriptor`] registered under `id`, if present.
     pub fn describe(&self, id: &str) -> Option<&SourceDescriptor> {
         self.entries.get(id).map(|e| e.descriptor())
     }
+
+    /// Iterate over every source and composite descriptor in this snapshot.
     pub fn descriptors(&self) -> impl Iterator<Item = &SourceDescriptor> {
         self.entries.values().map(|e| e.descriptor())
     }
@@ -157,6 +177,7 @@ impl CatalogSnapshot {
     }
 }
 
+/// Staged mutation batch applied atomically by [`SourceCatalog::publish`].
 pub struct CatalogUpdate {
     base: Arc<CatalogSnapshot>,
     sources: HashMap<SourceId, Arc<SourceSlot>>,
@@ -164,6 +185,16 @@ pub struct CatalogUpdate {
     bindings: HashMap<SourceId, Binding>,
     slots: DriverRegistry,
     builds: Arc<RwLock<CatalogBuildState>>,
+}
+
+impl std::fmt::Debug for CatalogUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogUpdate")
+            .field("base_generation", &self.base.generation)
+            .field("sources_len", &self.sources.len())
+            .field("declarations_len", &self.declarations.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl CatalogUpdate {
@@ -190,7 +221,11 @@ impl CatalogUpdate {
             return Err(MaptileError::Cancelled);
         }
         let descriptor = driver.descriptor();
-        let instance = track_driver(&mut self.slots.lock().unwrap(), driver, descriptor)?;
+        let instance = track_driver(
+            &mut self.slots.lock().expect("catalog slots mutex poisoned"),
+            driver,
+            descriptor,
+        )?;
         validate_id(&instance.descriptor.id)?;
         if self.bindings.contains_key(&instance.descriptor.id) {
             return Err(MaptileError::Config(format!(
@@ -222,12 +257,18 @@ impl CatalogUpdate {
         Ok(())
     }
 
+    /// Remove a source or composite declaration and any namespace binding for `id`.
     pub fn remove(&mut self, id: &str) {
         self.sources.remove(id);
         self.declarations.retain(|d| d.id.as_ref() != id);
         self.bindings.remove(id);
     }
 
+    /// Stage or replace a [`CompositeDeclaration`] validated at publication time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MaptileError::Config`] if `declaration.id` is invalid or reserved by discovery.
     pub fn composite(&mut self, declaration: CompositeDeclaration) -> MaptileResult<()> {
         validate_id(&declaration.id)?;
         if self.bindings.contains_key(&declaration.id) {
@@ -242,11 +283,22 @@ impl CatalogUpdate {
     }
 }
 
+/// Thread-safe registry publishing lock-free immutable [`CatalogSnapshot`] generations.
 pub struct SourceCatalog {
     current: ArcSwap<CatalogSnapshot>,
     builds: Arc<RwLock<CatalogBuildState>>,
     slots: DriverRegistry,
     limits: CompositeLimits,
+}
+
+impl std::fmt::Debug for SourceCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let current = self.current.load();
+        f.debug_struct("SourceCatalog")
+            .field("generation", &current.generation)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for SourceCatalog {
@@ -267,18 +319,26 @@ impl SourceCatalog {
     pub(crate) fn limits(&self) -> CompositeLimits {
         self.limits
     }
+    /// Return the currently published [`CatalogSnapshot`].
+    #[must_use]
     pub fn snapshot(&self) -> Arc<CatalogSnapshot> {
         self.current.load_full()
     }
+
+    /// Begin staging changes on top of the current snapshot.
+    #[must_use]
     pub fn update(&self) -> CatalogUpdate {
         let base = self.snapshot();
-        self.slots.lock().unwrap().retain(|_, slot| {
-            slot.state.driver().is_ok()
-                || slot
-                    .state
-                    .unconfirmed
-                    .load(std::sync::atomic::Ordering::Acquire)
-        });
+        self.slots
+            .lock()
+            .expect("catalog slots mutex poisoned")
+            .retain(|_, slot| {
+                slot.state.driver().is_ok()
+                    || slot
+                        .state
+                        .unconfirmed
+                        .load(std::sync::atomic::Ordering::Acquire)
+            });
         CatalogUpdate {
             sources: base.sources.clone(),
             declarations: base.declarations.clone(),
@@ -288,6 +348,12 @@ impl SourceCatalog {
             builds: self.builds.clone(),
         }
     }
+    /// Validate composites and atomically publish `update`, returning the new generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MaptileError::Config`] on invalid composite graphs or [`MaptileError::Cancelled`]
+    /// if the catalog is already shutting down.
     pub fn publish(&self, update: CatalogUpdate) -> MaptileResult<u64> {
         let composites = compile_graph(&update.sources, &update.declarations, self.limits)?;
         let mut entries: HashMap<_, _> = update
@@ -314,7 +380,7 @@ impl SourceCatalog {
             declarations: update.declarations,
             bindings: update.bindings,
         });
-        let registry = self.slots.lock().unwrap();
+        let registry = self.slots.lock().expect("catalog slots mutex poisoned");
         if self.current.load().stopping.is_cancelled() {
             return Err(MaptileError::Cancelled);
         }
@@ -353,7 +419,7 @@ impl SourceCatalog {
     /// Calling again after a deadline resumes the drain.
     pub async fn shutdown(&self, deadline: Instant) -> MaptileResult<()> {
         {
-            let slots = self.slots.lock().unwrap();
+            let slots = self.slots.lock().expect("catalog slots mutex poisoned");
             self.current.load().stopping.cancel();
             let states: Vec<_> = slots.values().map(|entry| entry.state.clone()).collect();
             drop(slots);
@@ -367,7 +433,7 @@ impl SourceCatalog {
         let states: Vec<_> = self
             .slots
             .lock()
-            .unwrap()
+            .expect("catalog slots mutex poisoned")
             .values()
             .map(|entry| entry.state.clone())
             .collect();
@@ -378,7 +444,10 @@ impl SourceCatalog {
         .await
         .map_err(|_| MaptileError::Deadline)?;
         results.into_iter().collect::<MaptileResult<()>>()?;
-        self.slots.lock().unwrap().clear();
+        self.slots
+            .lock()
+            .expect("catalog slots mutex poisoned")
+            .clear();
         if builds
             .unconfirmed
             .load(std::sync::atomic::Ordering::Acquire)

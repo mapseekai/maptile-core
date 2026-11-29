@@ -248,7 +248,7 @@ impl GeoParquetSource {
         .await
         .map_err(|_| MaptileError::Deadline)?
         .map_err(MaptileError::backend)??;
-        geometry.display_bounds(cfg.bounds_mode, deadline).await;
+        geometry.display_bounds(cfg.bounds_mode, deadline).await?;
         Ok(Self::from_opened(
             cfg,
             geometry,

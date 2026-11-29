@@ -1,7 +1,3 @@
-use std::hash::{Hash, Hasher};
-
-use ahash::AHasher;
-
 /// An immutable SDK document plus the output metadata used by tile caches.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectiveStyle {
@@ -9,7 +5,6 @@ pub struct EffectiveStyle {
     raster_json: String,
     pub tile_size: u32,
     pub format: super::RasterOutputFormat,
-    style_hash: u64,
 }
 
 impl EffectiveStyle {
@@ -28,15 +23,12 @@ impl EffectiveStyle {
             Some("webp") => super::RasterOutputFormat::Webp,
             _ => super::RasterOutputFormat::Png,
         };
-        let mut hasher = AHasher::default();
-        json.hash(&mut hasher);
         Ok(Self {
             tile_size: value
                 .pointer("/raster:tile/tilesize")
                 .and_then(serde_json::Value::as_f64)
                 .unwrap_or(256.0) as u32,
             format,
-            style_hash: hasher.finish().max(1),
             raster_json: json,
             raster_style: document,
         })
@@ -46,44 +38,10 @@ impl EffectiveStyle {
         &self.raster_style
     }
 
-    #[must_use]
-    pub fn style_hash(&self) -> u64 {
-        self.style_hash
-    }
-
-    /// Cold-cache canonical 128-bit style hash.
-    ///
-    /// Distinct from the in-process [`Self::style_hash`] (AHash-u64): this
-    /// version is BLAKE3-128 over a stable
-    /// canonical byte stream that ALSO includes per-request rendering
-    /// inputs (`tile_size`, `scale`, output format). The cold cache key
-    /// requires those because the same `EffectiveStyle` rendered as PNG
-    /// vs WebP at different scales must NOT collide.
-    ///
-    #[must_use]
-    pub fn canonical_style_hash(
-        &self,
-        tile_size: u32,
-        scale: u32,
-        format_tag: u8,
-    ) -> crate::cache::StyleHash {
-        crate::cache::hashing::canonical_style_hash_from_parts(
-            tile_size,
-            scale,
-            format_tag,
-            crate::raster::RENDERER_VERSION,
-            &self.canonical_bytes(),
-        )
-    }
-
     pub(crate) fn canonical_bytes(&self) -> Vec<u8> {
         let mut bytes = b"mapseek:raster-style:3.0\0".to_vec();
         bytes.extend_from_slice(self.raster_json.as_bytes());
         bytes
-    }
-
-    pub(crate) fn canonical_render_bytes(&self) -> Vec<u8> {
-        self.canonical_bytes()
     }
 }
 

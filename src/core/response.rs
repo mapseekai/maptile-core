@@ -33,6 +33,7 @@ impl TileOutcome {
             Self::Partial { tile, .. } => tile.as_ref(),
         }
     }
+    #[must_use]
     pub fn is_partial(&self) -> bool {
         matches!(self, Self::Partial { .. })
     }

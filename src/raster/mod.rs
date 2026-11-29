@@ -1,8 +1,8 @@
 //! Shared Raster Style documents and raster image codecs.
 
-/// Bump when the raster renderer's output for the same input can change.
-/// Embedded into `EffectiveStyle::canonical_style_hash` so cold-cache keys
-/// for old-renderer outputs do not survive a renderer upgrade.
+/// Bump when the raster renderer's output for identical inputs can change.
+/// Embedded into [`crate::cache::hashing::canonical_render_hash`] so keys
+/// generated after an incompatible renderer change never match stale cached bytes.
 ///
 /// v6: async-geotiff 0.13 corrects reprojection, resampling and mask semantics.
 pub const RENDERER_VERSION: u32 = 6;
@@ -22,7 +22,7 @@ pub mod encode;
 #[cfg(feature = "raster")]
 pub mod image;
 
-pub use types::ResamplingMethod;
+pub use types::{ParseResamplingMethodError, ResamplingMethod};
 
 #[cfg(feature = "raster")]
 pub use image::RasterImage;

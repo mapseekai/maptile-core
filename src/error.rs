@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 /// Protocol-independent classification for retry, admission and adapter decisions.
+#[must_use]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ErrorKind {
@@ -25,6 +26,8 @@ pub enum ErrorKind {
     Backend,
 }
 
+/// Unified error type returned by `maptile-core` operations.
+#[must_use]
 #[derive(thiserror::Error, Debug, Clone)]
 #[non_exhaustive]
 pub enum MaptileError {
@@ -118,7 +121,7 @@ pub enum MaptileError {
 }
 
 impl MaptileError {
-    #[must_use]
+    /// Classify this error into a stable transport/retry category.
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::SourceNotFound(_) | Self::StyleNotFound(_) | Self::TileNotFound(..) => {
@@ -156,6 +159,7 @@ impl MaptileError {
         }
     }
 
+    /// Return `true` when retrying the operation against a healthy peer or later moment may succeed.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         matches!(
@@ -189,4 +193,5 @@ impl From<serde_json::Error> for MaptileError {
     }
 }
 
+/// Convenience result alias with [`MaptileError`] as the error type.
 pub type MaptileResult<T> = Result<T, MaptileError>;

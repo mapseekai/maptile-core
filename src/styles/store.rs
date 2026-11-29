@@ -39,6 +39,7 @@ pub trait StyleStore: Send + Sync + 'static {
 /// [`MaptileError::Io`] or [`MaptileError::Json`] cause. Only regular files up to
 /// 16 MiB are accepted; larger files return a [`MaptileError::PayloadTooLarge`]
 /// cause with the same style context.
+#[derive(Debug)]
 pub struct LocalStyleStore {
     entries: std::collections::HashMap<String, PathBuf>,
 }

@@ -20,6 +20,18 @@ use crate::transport::SOURCE_READ_LEASE;
 
 static REQUESTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
+/// Configure the process-wide request budget shared by `async-geotiff` COG and
+/// mosaic tile/point/coverage reads. Call once at startup before issuing reads.
+/// Without configuration, the budget defaults to [`DEFAULT_MAX_IN_FLIGHT_REQUESTS`] (64).
+///
+/// # Errors
+///
+/// Returns [`MaptileError::Config`] for zero, values above
+/// [`Semaphore::MAX_PERMITS`], or if the budget was already configured or used.
+pub fn configure_concurrency(limit: usize) -> MaptileResult<()> {
+    crate::transport::configure_semaphore(&REQUESTS, limit, "raster request concurrency")
+}
+
 tokio::task_local! {
     pub(super) static ACTIVE_RASTER_REQUEST: Arc<ActiveRasterRequest>;
 }
@@ -493,5 +505,47 @@ mod tests {
             drop(permits);
             assert!(source.query_raster_point(&point).await.unwrap().valid);
         });
+    }
+
+    #[test]
+    fn configured_request_budget_limits_concurrent_admission() {
+        const CHILD: &str = "MAPTILE_TEST_RASTER_REQUEST_BUDGET";
+        if std::env::var_os(CHILD).is_none() {
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let test_name =
+                format!("{module}::configured_request_budget_limits_concurrent_admission");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--format=pretty", "--color=never"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let passed = format!("test {test_name} ... ok");
+            assert!(
+                output.status.success() && stdout.lines().any(|line| line == passed),
+                "isolated test {test_name} did not pass ({}):\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+        for invalid in [0, Semaphore::MAX_PERMITS + 1] {
+            assert!(matches!(
+                configure_concurrency(invalid),
+                Err(MaptileError::Config(_))
+            ));
+        }
+        configure_concurrency(1).unwrap();
+        assert!(matches!(
+            configure_concurrency(2),
+            Err(MaptileError::Config(_))
+        ));
+        let permit = ActiveRasterRequest::admit(false).unwrap();
+        assert!(matches!(
+            ActiveRasterRequest::admit(false).err(),
+            Some(MaptileError::CapacityExhausted)
+        ));
+        drop(permit);
+        assert!(ActiveRasterRequest::admit(false).is_ok());
     }
 }

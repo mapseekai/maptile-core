@@ -28,6 +28,7 @@ use crate::sources::{
 const MAX_OUTDB_ASSETS: usize = 64;
 const MAX_OUTDB_PATH_BYTES: usize = 16 * 1024;
 
+#[cfg(test)]
 const WEB_MERCATOR_EXTENT: f64 = 20_037_508.342_789_244;
 
 fn backend_err(msg: impl Into<String>) -> MaptileError {
@@ -157,14 +158,7 @@ impl PostgresOutDbRasterSource {
     }
 
     fn tile_to_web_mercator_bbox(z: u8, x: u32, y: u32) -> (f64, f64, f64, f64) {
-        let n = 2.0_f64.powi(z as i32);
-        let tile_size = (2.0 * WEB_MERCATOR_EXTENT) / n;
-
-        let min_x = -WEB_MERCATOR_EXTENT + (x as f64 * tile_size);
-        let max_x = min_x + tile_size;
-        let max_y = WEB_MERCATOR_EXTENT - (y as f64 * tile_size);
-        let min_y = max_y - tile_size;
-
+        let [min_x, min_y, max_x, max_y] = crate::core::tile_math::tile_mercator_bbox(z, x, y);
         (min_x, min_y, max_x, max_y)
     }
 
@@ -178,7 +172,6 @@ impl PostgresOutDbRasterSource {
     /// Render a tile by dispatching to the shared raster styling pipeline.
     ///
     /// The complete style comes from the SDK document.
-    #[allow(clippy::too_many_arguments)]
     pub async fn get_tile_with_params(
         &self,
         z: u8,
@@ -275,7 +268,6 @@ impl PostgresOutDbRasterSource {
 
     /// Render every selected GDAL dataset with the native style engine and
     /// composite the resulting images in query order.
-    #[allow(clippy::too_many_arguments)]
     async fn render_tile_blocking(
         entries: Vec<CachedDataset>,
         min_x: f64,
@@ -286,11 +278,7 @@ impl PostgresOutDbRasterSource {
         base_style: EffectiveStyle,
     ) -> MaptileResult<Option<TileResponse>> {
         crate::transport::run_blocking(move || {
-            let output_format = match base_style.format {
-                crate::raster::style::RasterOutputFormat::Png => TileFormat::Png,
-                crate::raster::style::RasterOutputFormat::Webp => TileFormat::Webp,
-                crate::raster::style::RasterOutputFormat::Jpeg => TileFormat::Jpeg,
-            };
+            let output_format = TileFormat::from(base_style.format);
             let tile_bounds = [min_x, min_y, max_x, max_y];
             let mut composite: Option<RgbaImage> = None;
 

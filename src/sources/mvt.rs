@@ -2,10 +2,8 @@
 
 use crate::error::{MaptileError, MaptileResult};
 use bytes::Bytes;
-// Re-exported so we use the same prost version that geozero's generated
-// types depend on (geozero 0.15 → prost 0.14). The workspace also has
-// prost 0.13 around for unrelated crates; mixing them on these messages
-// would fail at the trait-bound level.
+// Re-exported from `geozero::mvt` so callers construct wire-level MVT messages
+// using the exact `prost` types that `geozero` expects.
 use geozero::mvt::Message;
 
 /// MVT protobuf types — re-exported from `geozero::mvt::vector_tile` so

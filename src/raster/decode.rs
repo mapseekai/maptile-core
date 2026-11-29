@@ -1,8 +1,7 @@
 //! Decode encoded image bytes (PNG, JPEG, WebP) into a [`RasterImage`].
 //!
 //! Used by ingest tooling and by sources that consume already-encoded
-//! tiles (STAC overlays, pre-rendered raster archives, ...). For raw
-//! GDAL buffers see the `from_gdal_buffer` constructor on `RasterImage`.
+//! tiles (STAC overlays, pre-rendered raster archives, and similar).
 
 use crate::error::{MaptileError, MaptileResult};
 use crate::raster::image::{MAX_IMAGE_WORKING_BYTES, RasterImage, rgba_len};

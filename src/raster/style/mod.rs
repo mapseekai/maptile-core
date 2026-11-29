@@ -14,3 +14,13 @@ pub enum RasterOutputFormat {
     Webp,
     Jpeg,
 }
+
+impl From<RasterOutputFormat> for crate::sources::TileFormat {
+    fn from(format: RasterOutputFormat) -> Self {
+        match format {
+            RasterOutputFormat::Png => Self::Png,
+            RasterOutputFormat::Webp => Self::Webp,
+            RasterOutputFormat::Jpeg => Self::Jpeg,
+        }
+    }
+}

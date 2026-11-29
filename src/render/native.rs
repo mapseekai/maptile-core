@@ -101,6 +101,17 @@ pub struct MapLibreRenderer {
     native_render_calls: usize,
 }
 
+impl std::fmt::Debug for MapLibreRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MapLibreRenderer")
+            .field("has_renderer", &self.renderer.is_some())
+            .field("pixel_ratio", &self.pixel_ratio)
+            .field("current_size", &self.current_size)
+            .field("native_render_calls", &self.native_render_calls)
+            .finish_non_exhaustive()
+    }
+}
+
 /// `maplibre_native` 0.8.6 Static renderers block on their 32nd render on
 /// macOS Metal. Rotate after 31 successful native calls on the owning thread.
 const MAX_NATIVE_RENDER_CALLS: usize = 31;
@@ -289,6 +300,10 @@ mod tests {
 
     #[test]
     fn postprocess_image_borrows_pixels_without_overlays() {
+        fn assert_debug<T: std::fmt::Debug>() {}
+        assert_debug::<MapLibreRenderer>();
+        assert_debug::<super::super::RendererPool>();
+
         let image = image::RgbaImage::from_pixel(3, 2, image::Rgba([12, 34, 56, 255]));
         let mut request = RenderRequest::for_tile("{}", 0, 0, 0, 1, RenderFormat::Png);
         request.width = image.width();

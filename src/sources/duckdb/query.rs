@@ -128,7 +128,7 @@ impl QueryControl {
         let mut state = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .expect("duckdb query state mutex poisoned");
         let interrupt = Interrupt {
             handle: interrupt,
             tainted,
@@ -160,16 +160,16 @@ impl QueryControl {
     pub(super) fn cancelled(&self) -> bool {
         self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .expect("duckdb query state mutex poisoned")
             .status
             == Status::Cancelled
     }
 
     fn interrupt(&self) -> bool {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // CancelQuery::drop also enters interrupt(); skip damaged state instead of double-panicking.
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
         if state.status == Status::Done {
             return false;
         }
@@ -222,12 +222,9 @@ pub(super) struct AttachedQuery {
 
 impl Drop for AttachedQuery {
     fn drop(&mut self) {
-        self.query
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .interrupt
-            .take();
+        if let Ok(mut state) = self.query.state.lock() {
+            state.interrupt.take();
+        }
     }
 }
 
@@ -243,14 +240,10 @@ pub(super) struct FinishQuery(pub(super) Arc<QueryControl>);
 
 impl Drop for FinishQuery {
     fn drop(&mut self) {
-        let mut state = self
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.interrupt = None;
-        state.status = Status::Done;
-        drop(state);
+        if let Ok(mut state) = self.0.state.lock() {
+            state.interrupt = None;
+            state.status = Status::Done;
+        }
         self.0.wake.notify_one();
     }
 }

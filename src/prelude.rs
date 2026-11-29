@@ -28,7 +28,7 @@ pub use crate::filter::{Cql2Expr, FilterError, UrlQuery};
 pub use crate::headers::{
     CachePolicy, NO_STORE, STATIC_ASSET_CACHE_CONTROL, TILE_CACHE_CONTROL, content_type_for,
 };
-pub use crate::raster::ResamplingMethod;
+pub use crate::raster::{ParseResamplingMethodError, ResamplingMethod};
 pub use crate::service::{
     BatchPage, ExportCursor, ExportSession, MemberFailure, ReadTarget, TileLayer, TileOutcome,
     TileRequest, TileService, TileStack, ValidatedTileRequest,
@@ -71,7 +71,8 @@ pub use crate::render::{
     parse_geojson, parse_marker, parse_path,
 };
 pub use crate::render::{
-    RenderCamera, RenderFormat, RenderRequest, RenderRequestError, RenderedImage, StaticTarget,
+    ParseRenderFormatError, RenderCamera, RenderFormat, RenderRequest, RenderRequestError,
+    RenderedImage, StaticTarget,
 };
 
 #[cfg(feature = "duckdb")]

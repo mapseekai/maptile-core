@@ -9,7 +9,10 @@ mod tile_sql;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use duckdb::ToSql;
@@ -71,13 +74,16 @@ impl GeometrySource {
         if source.bounds.is_none() && cfg.bounds_mode != BoundsMode::Skip {
             let manager = SpatialManager::new(cfg.query_options.clone(), &location, None);
             let (done, finished) = std::sync::mpsc::channel();
-            source.bounds = std::thread::scope(|threads| {
+            let timed_out = Arc::new(AtomicBool::new(false));
+            let bounds_result = std::thread::scope(|threads| {
                 let watchdog = running.clone();
+                let timed_out_flag = Arc::clone(&timed_out);
                 threads.spawn(move || {
                     if matches!(
                         finished.recv_timeout(Duration::from_millis(cfg.query_options.timeout_ms)),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                     ) {
+                        timed_out_flag.store(true, Ordering::Release);
                         loop {
                             watchdog.cancel();
                             if !matches!(
@@ -89,14 +95,20 @@ impl GeometrySource {
                         }
                     }
                 });
-                let bounds = (|| {
-                    let conn = manager.open(&running, None).ok()?;
+                let result = (|| -> MaptileResult<Option<[f64; 4]>> {
+                    let conn = manager.open(&running, None)?;
                     let _binding = running.bind(conn.interrupt_handle(), None);
                     scan_bounds(&conn, &source.query.bounds_sql, cfg.bounds_mode)
                 })();
                 let _ = done.send(());
-                if running.cancelled() { None } else { bounds }
+                result
             });
+            source.bounds = match bounds_result {
+                Ok(bounds) if !running.cancelled() => bounds,
+                Ok(_) | Err(_) if timed_out.load(Ordering::Acquire) => None,
+                Err(error) => return Err(error),
+                Ok(_) => return Err(MaptileError::Cancelled),
+            };
             check_stamp(&source.local)?;
         }
         Ok(source)
@@ -146,7 +158,6 @@ impl GeometrySource {
         Ok(source)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn open_input(
         cfg: &GeoParquetSourceConfig,
         location: &str,
@@ -205,18 +216,30 @@ impl GeometrySource {
         Ok(())
     }
 
-    pub async fn display_bounds(&mut self, mode: BoundsMode, deadline: tokio::time::Instant) {
+    pub async fn display_bounds(
+        &mut self,
+        mode: BoundsMode,
+        deadline: tokio::time::Instant,
+    ) -> MaptileResult<()> {
         if self.bounds.is_none() && mode != BoundsMode::Skip {
             let sql = self.query.bounds_sql.clone();
-            self.bounds = self
+            match self
                 .pool
-                .run(deadline, None, move |conn| {
-                    Ok(scan_bounds(conn, &sql, mode))
-                })
+                .run(deadline, None, move |conn| scan_bounds(conn, &sql, mode))
                 .await
-                .ok()
-                .flatten();
+            {
+                Ok(bounds) => self.bounds = bounds,
+                Err(MaptileError::Deadline) => {}
+                Err(error) => {
+                    return Err(if self.remote {
+                        remote_error(error)
+                    } else {
+                        error
+                    });
+                }
+            }
         }
+        Ok(())
     }
 
     pub async fn read_tile(
@@ -330,4 +353,25 @@ pub(super) fn unused_name(prefix: &str, columns: &BTreeMap<String, String>) -> S
         name.push('_');
     }
     name
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn scan_bounds_propagates_sql_errors_instead_of_returning_none() {
+        let conn = duckdb::Connection::open_in_memory().unwrap();
+        let err = scan_bounds(
+            &conn,
+            "SELECT 1 WHERE missing_table_col = 1",
+            BoundsMode::Quick,
+        )
+        .unwrap_err();
+        assert!(matches!(err, MaptileError::Backend(_)));
+        assert_eq!(
+            scan_bounds(&conn, "SELECT 1", BoundsMode::Skip).unwrap(),
+            None
+        );
+    }
 }

@@ -5,26 +5,28 @@ use super::{GeoPoint, MarkerOverlay, PathOverlay};
 use crate::render::types::{RenderRequest, mercator_y};
 use image::{Rgba, RgbaImage};
 
-fn geo_to_pixel(
-    point: &GeoPoint,
+#[derive(Clone, Copy)]
+struct Viewport {
     center_lon: f64,
     center_lat: f64,
     zoom: f64,
     width: u32,
     height: u32,
     scale: f32,
-) -> (f32, f32) {
-    let tile_size = f64::from(RenderRequest::TILE_SIZE) * f64::from(scale);
-    let scale_factor = tile_size * 2.0_f64.powf(zoom) / 360.0;
+}
 
-    let dx = (point.lon - center_lon) * scale_factor;
+fn geo_to_pixel(point: &GeoPoint, viewport: Viewport) -> (f32, f32) {
+    let tile_size = f64::from(RenderRequest::TILE_SIZE) * f64::from(viewport.scale);
+    let scale_factor = tile_size * 2.0_f64.powf(viewport.zoom) / 360.0;
 
-    let center_y = mercator_y(center_lat);
+    let dx = (point.lon - viewport.center_lon) * scale_factor;
+
+    let center_y = mercator_y(viewport.center_lat);
     let point_y = mercator_y(point.lat);
     let dy = -(point_y - center_y) * scale_factor * 180.0 / std::f64::consts::PI;
 
-    let px = (width as f64 / 2.0 + dx) as f32;
-    let py = (height as f64 / 2.0 + dy) as f32;
+    let px = (viewport.width as f64 / 2.0 + dx) as f32;
+    let py = (viewport.height as f64 / 2.0 + dy) as f32;
 
     (px, py)
 }
@@ -39,33 +41,25 @@ pub fn draw_overlays(
     zoom: f64,
     scale: f32,
 ) {
-    let width = image.width();
-    let height = image.height();
+    let viewport = Viewport {
+        center_lon,
+        center_lat,
+        zoom,
+        width: image.width(),
+        height: image.height(),
+        scale,
+    };
 
     for path in paths {
-        draw_path(
-            image, path, center_lon, center_lat, zoom, width, height, scale,
-        );
+        draw_path(image, path, viewport);
     }
 
     for marker in markers {
-        draw_marker(
-            image, marker, center_lon, center_lat, zoom, width, height, scale,
-        );
+        draw_marker(image, marker, viewport);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_path(
-    image: &mut RgbaImage,
-    path: &PathOverlay,
-    center_lon: f64,
-    center_lat: f64,
-    zoom: f64,
-    width: u32,
-    height: u32,
-    scale: f32,
-) {
+fn draw_path(image: &mut RgbaImage, path: &PathOverlay, viewport: Viewport) {
     if path.points.len() < 2 {
         return;
     }
@@ -73,7 +67,7 @@ fn draw_path(
     let pixels: Vec<(f32, f32)> = path
         .points
         .iter()
-        .map(|p| geo_to_pixel(p, center_lon, center_lat, zoom, width, height, scale))
+        .map(|p| geo_to_pixel(p, viewport))
         .collect();
 
     if let Some(fill) = path.fill_color
@@ -85,7 +79,7 @@ fn draw_path(
     if !path.stroke_width.is_finite() || path.stroke_width <= 0.0 {
         return;
     }
-    let stroke_width = path.stroke_width.min(32.0) * scale;
+    let stroke_width = path.stroke_width.min(32.0) * viewport.scale;
     for pair in pixels.windows(2) {
         draw_line(
             image,
@@ -237,32 +231,18 @@ fn fill_polygon(image: &mut RgbaImage, pixels: &[(f32, f32)], color: Rgba<u8>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_marker(
-    image: &mut RgbaImage,
-    marker: &MarkerOverlay,
-    center_lon: f64,
-    center_lat: f64,
-    zoom: f64,
-    width: u32,
-    height: u32,
-    scale: f32,
-) {
-    let (px, py) = geo_to_pixel(
-        &marker.position,
-        center_lon,
-        center_lat,
-        zoom,
-        width,
-        height,
-        scale,
-    );
+fn draw_marker(image: &mut RgbaImage, marker: &MarkerOverlay, viewport: Viewport) {
+    let (px, py) = geo_to_pixel(&marker.position, viewport);
 
     if !px.is_finite() || !py.is_finite() || !marker.size.is_finite() || marker.size <= 0.0 {
         return;
     }
-    let size = marker.size.min(128.0) * scale;
-    if px < -size || px > width as f32 + size || py < -size || py > height as f32 + size {
+    let size = marker.size.min(128.0) * viewport.scale;
+    if px < -size
+        || px > viewport.width as f32 + size
+        || py < -size
+        || py > viewport.height as f32 + size
+    {
         return;
     }
     let half_size = size / 2.0;

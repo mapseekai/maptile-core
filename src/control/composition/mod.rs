@@ -1,3 +1,5 @@
+//! Composite MVT source declarations, graph compilation, and execution limits.
+
 mod compile;
 mod read;
 #[cfg(test)]
@@ -8,17 +10,23 @@ use std::sync::Arc;
 
 pub use composite_mvt::DuplicateLayer;
 use composite_mvt::MvtComposer;
+use tokio::sync::Semaphore;
 
 use super::{SourceDescriptor, lifecycle::SourceSlot};
+use crate::error::{MaptileError, MaptileResult};
 pub(super) use compile::compile_graph;
 
+/// Policy governing leaf read failures inside a composite source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MemberFailurePolicy {
+    /// Fail the composite read as soon as any required leaf fails.
     #[default]
     FailFast,
+    /// Omit transient member failures and return a partial outcome when possible.
     SkipTransient,
 }
 
+/// Declarative composite source linking multiple child MVT sources.
 #[derive(Clone, Debug)]
 pub struct CompositeDeclaration {
     pub id: Arc<str>,
@@ -28,6 +36,7 @@ pub struct CompositeDeclaration {
     pub failure_policy: MemberFailurePolicy,
 }
 
+/// Depth, leaf-count, concurrency, and memory bounds for composite evaluation.
 #[derive(Clone, Copy, Debug)]
 pub struct CompositeLimits {
     pub max_depth: usize,
@@ -51,6 +60,28 @@ impl Default for CompositeLimits {
             max_decoded_bytes: 16 * 1024 * 1024,
             max_work_bytes: 64 * 1024 * 1024,
         }
+    }
+}
+
+impl CompositeLimits {
+    /// Validate that every configured limit is within supported bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MaptileError::Config`] when any bound is zero or exceeds its limit.
+    pub fn validate(&self) -> MaptileResult<()> {
+        if self.max_depth == 0
+            || self.max_depth > 64
+            || self.max_leaves == 0
+            || self.max_concurrency == 0
+            || self.max_concurrency > Semaphore::MAX_PERMITS
+            || self.max_decoded_bytes == 0
+            || self.max_compressed_bytes == 0
+            || self.max_work_bytes == 0
+        {
+            return Err(MaptileError::Config("invalid composite limits".into()));
+        }
+        Ok(())
     }
 }
 

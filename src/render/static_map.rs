@@ -131,6 +131,7 @@ impl FromStr for StaticTarget {
     }
 }
 
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum StaticTargetError {
     #[error("invalid {0} component")]

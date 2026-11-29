@@ -79,10 +79,7 @@ impl Debouncer {
     }
 
     fn lock(&self) -> MutexGuard<'_, DebounceState> {
-        self.state.lock().unwrap_or_else(|p| {
-            tracing::warn!("notify debounce mutex poisoned, recovering");
-            p.into_inner()
-        })
+        self.state.lock().expect("watch debounce mutex poisoned")
     }
 
     fn record(&self, event: WatchEvent, now: Instant) {
@@ -145,12 +142,15 @@ impl Debouncer {
                 return;
             }
             state = match next {
-                None => self.wake.wait(state).unwrap_or_else(|p| p.into_inner()),
+                None => self
+                    .wake
+                    .wait(state)
+                    .expect("watch debounce mutex poisoned"),
                 Some(wait) => {
                     self.wake
                         // Bound the OS wait without changing custom debounce durations.
                         .wait_timeout(state, wait.min(Duration::from_secs(1)))
-                        .unwrap_or_else(|p| p.into_inner())
+                        .expect("watch debounce mutex poisoned")
                         .0
                 }
             };
@@ -158,7 +158,9 @@ impl Debouncer {
     }
 
     fn shutdown(&self) {
-        self.lock().shutdown = true;
+        if let Ok(mut state) = self.state.lock() {
+            state.shutdown = true;
+        }
         self.wake.notify_one();
     }
 
@@ -264,10 +266,7 @@ impl SourceWatcher {
     pub fn subscribe(&self) -> Option<mpsc::Receiver<WatchEvent>> {
         self.rx
             .lock()
-            .unwrap_or_else(|p| {
-                tracing::warn!("watcher receiver mutex poisoned, recovering");
-                p.into_inner()
-            })
+            .expect("watcher receiver mutex poisoned")
             .take()
     }
 
@@ -583,5 +582,31 @@ mod tests {
         state.shutdown = true;
         debouncer.flush_due(&mut state, now);
         assert!(state.paths.is_empty());
+    }
+
+    #[test]
+    fn poisoned_debounce_lock_panics_on_record_and_shutdown_does_not_abort() {
+        let (tx, _rx) = mpsc::channel(4);
+        let debouncer = Arc::new(Debouncer::new(
+            Duration::from_millis(10),
+            PathBuf::from("/watch"),
+            tx,
+        ));
+        let poisoner = debouncer.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.state.lock().unwrap();
+            panic!("poison debounce mutex");
+        })
+        .join();
+        assert!(debouncer.state.is_poisoned());
+        let record_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            debouncer.record(
+                WatchEvent::Modified(PathBuf::from("/watch/a")),
+                Instant::now(),
+            );
+        }));
+        assert!(record_result.is_err());
+        // Must not double-panic during Drop-reachable shutdown.
+        debouncer.shutdown();
     }
 }

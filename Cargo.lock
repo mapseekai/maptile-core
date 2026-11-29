@@ -3596,7 +3596,6 @@ dependencies = [
 name = "maptile-core"
 version = "0.3.0"
 dependencies = [
- "ahash",
  "arc-swap",
  "arrow-array 59.3.0",
  "arrow-schema 59.3.0",

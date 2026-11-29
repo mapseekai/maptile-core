@@ -31,15 +31,11 @@ use super::{
 use crate::cache::ContentVersion;
 use crate::error::{MaptileError, MaptileResult};
 use crate::io::file_stamp::FileStamp;
-use crate::raster::agtiff_style::{rendered_tile_info, to_tile_style};
+use crate::raster::agtiff_style::{render_error, rendered_tile_info, to_tile_style};
 use crate::sources::{
     RasterPointQuery, RasterPointResponse, SourceKind, TileCoord, TileEncoding, TileFormat,
     TileInfo, TileQuery, TileResponse, TileSource, request::validate_source_request,
 };
-
-fn backend_err(msg: String) -> MaptileError {
-    MaptileError::BackendMsg(msg)
-}
 
 fn reader_config(source_id: &str, block_cache: &Arc<BlockCache>) -> ReaderConfig {
     let mut config = ReaderConfig::default();
@@ -175,10 +171,7 @@ impl AsyncCogSource {
                     .open_object_store(snapshot.clone(), "")
                     .await;
                 snapshot.check(&cfg.id)?;
-                (
-                    reader.map_err(|_| MaptileError::Config("open HTTP COG failed".into()))?,
-                    CogSnapshot::Remote(snapshot),
-                )
+                (reader.map_err(render_error)?, CogSnapshot::Remote(snapshot))
             }
             CogObjectSource::ObjectStore { store, key } => {
                 let snapshot = Arc::new(RemoteSnapshot::new(store));
@@ -187,11 +180,7 @@ impl AsyncCogSource {
                     .open_object_store(snapshot.clone(), &key)
                     .await;
                 snapshot.check(&cfg.id)?;
-                (
-                    reader
-                        .map_err(|e| MaptileError::Config(format!("open object_store COG: {e}")))?,
-                    CogSnapshot::Remote(snapshot),
-                )
+                (reader.map_err(render_error)?, CogSnapshot::Remote(snapshot))
             }
             CogObjectSource::Local(p) => {
                 let snapshot = crate::transport::run_blocking(move || {
@@ -212,10 +201,7 @@ impl AsyncCogSource {
                     .open_object_store(snapshot.store.clone(), "")
                     .await;
                 snapshot.check(&cfg.id).await?;
-                (
-                    result.map_err(|e| MaptileError::Config(format!("open local COG: {e}")))?,
-                    CogSnapshot::Local(snapshot),
-                )
+                (result.map_err(render_error)?, CogSnapshot::Local(snapshot))
             }
         };
         let reader = Arc::new(reader);
@@ -223,9 +209,7 @@ impl AsyncCogSource {
 
         let mut bounds = match cfg.bounds {
             Some(b) => b,
-            None => tiler
-                .wgs84_bounds()
-                .map_err(|e| backend_err(format!("wgs84 bounds: {e}")))?,
+            None => tiler.wgs84_bounds().map_err(render_error)?,
         };
 
         // CRS transforms can overshoot geographic limits by a few floating-point ULPs.

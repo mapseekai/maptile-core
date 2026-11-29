@@ -78,12 +78,12 @@ struct Recovery<'a> {
 }
 impl Drop for Recovery<'_> {
     fn drop(&mut self) {
-        if self.probe {
-            let mut health = self.state.lock().unwrap();
-            if health.epoch == self.epoch {
-                health.status = HealthStatus::Failed(Instant::now());
-                health.epoch = health.epoch.wrapping_add(1);
-            }
+        if self.probe
+            && let Ok(mut health) = self.state.lock()
+            && health.epoch == self.epoch
+        {
+            health.status = HealthStatus::Failed(Instant::now());
+            health.epoch = health.epoch.wrapping_add(1);
         }
     }
 }
@@ -183,7 +183,11 @@ impl SourceSlot {
             return Err(MaptileError::Cancelled);
         }
         let mut recovery = {
-            let mut health = self.instance.health.lock().unwrap();
+            let mut health = self
+                .instance
+                .health
+                .lock()
+                .expect("source health mutex poisoned");
             let probe = match health.status {
                 HealthStatus::Ready => false,
                 HealthStatus::Failed(at) if at.elapsed() >= Duration::from_secs(1) => {
@@ -208,7 +212,11 @@ impl SourceSlot {
             () = self.instance.revoked.cancelled() => return Err(MaptileError::Cancelled),
             result = crate::transport::SOURCE_READ_LEASE.scope(lease, operation) => result,
         };
-        let mut health = self.instance.health.lock().unwrap();
+        let mut health = self
+            .instance
+            .health
+            .lock()
+            .expect("source health mutex poisoned");
         if health.epoch == recovery.epoch {
             let unavailable = result
                 .as_ref()
@@ -251,7 +259,7 @@ impl DriverState {
     pub(super) fn driver(&self) -> MaptileResult<Arc<dyn TileDriver>> {
         self.driver
             .lock()
-            .unwrap()
+            .expect("driver state mutex poisoned")
             .clone()
             .ok_or(MaptileError::Cancelled)
     }
@@ -259,7 +267,9 @@ impl DriverState {
     pub(super) fn stop(&self) {
         self.stop_once.call_once(|| {
             self.revoked.cancel();
-            if let Ok(driver) = self.driver() {
+            if let Ok(guard) = self.driver.lock()
+                && let Some(driver) = guard.as_ref()
+            {
                 driver.stop_admission();
             }
         });
@@ -276,7 +286,10 @@ impl DriverState {
                 self.descriptor.id
             )));
         }
-        self.driver.lock().unwrap().take();
+        self.driver
+            .lock()
+            .expect("driver state mutex poisoned")
+            .take();
         Ok(())
     }
 }
@@ -285,7 +298,7 @@ impl Drop for DriverInstance {
     fn drop(&mut self) {
         if self.drain_on_drop {
             self.state.stop();
-            if self.state.driver().is_ok() {
+            if self.state.driver.lock().is_ok_and(|g| g.is_some()) {
                 let state = self.state.clone();
                 spawn_cleanup(async move {
                     let _ = state.drain().await;
@@ -309,7 +322,11 @@ pub(crate) fn cleanup_runtime() -> MaptileResult<&'static tokio::runtime::Handle
     if let Some(runtime) = RUNTIME.get() {
         return Ok(runtime);
     }
-    let _init = INIT.lock().unwrap_or_else(|error| error.into_inner());
+    let Ok(_init) = INIT.lock() else {
+        return Err(MaptileError::SourceUnavailable(
+            "cleanup runtime lock poisoned".into(),
+        ));
+    };
     if let Some(runtime) = RUNTIME.get() {
         return Ok(runtime);
     }
@@ -372,6 +389,79 @@ pub(super) fn track_driver(
         },
     );
     Ok(instance)
+}
+
+#[cfg(test)]
+mod poison_tests {
+    use super::*;
+    use crate::control::{SourceCapabilities, TileDriver};
+    use crate::sources::SourceKind;
+    use async_trait::async_trait;
+
+    struct DummyDriver;
+
+    #[async_trait]
+    impl TileDriver for DummyDriver {
+        fn descriptor(&self) -> SourceDescriptor {
+            SourceDescriptor {
+                id: "dummy".into(),
+                kind: SourceKind::Other,
+                tilejson: tilejson::tilejson! { tiles: vec![] },
+                info: crate::sources::TileInfo::new(
+                    crate::sources::TileFormat::Mvt,
+                    crate::sources::TileEncoding::Uncompressed,
+                ),
+                capabilities: SourceCapabilities::default(),
+                cache_zoom: crate::cache::CacheZoomRange::default(),
+                revision: crate::cache::ContentVersion::from_input(b"dummy"),
+            }
+        }
+        async fn read(
+            &self,
+            _coord: crate::sources::TileCoord,
+            _query: Option<&crate::sources::TileQuery<'_>>,
+        ) -> MaptileResult<Option<crate::sources::TileResponse>> {
+            Ok(None)
+        }
+        async fn drain(&self) -> MaptileResult<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn poisoned_health_panics_on_use_and_drop_guards_do_not_abort() {
+        let driver: Arc<dyn TileDriver> = Arc::new(DummyDriver);
+        let instance = DriverInstance::new(driver.clone(), driver.descriptor());
+        let state_for_poison = instance.state.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = state_for_poison.driver.lock().unwrap();
+            panic!("poison driver mutex");
+        })
+        .join();
+        assert!(instance.state.driver.is_poisoned());
+        let access = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = instance.state.driver();
+        }));
+        assert!(access.is_err());
+
+        let health = Arc::new(Mutex::new(Health {
+            epoch: 1,
+            status: HealthStatus::Probing,
+        }));
+        let poison_health = health.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_health.lock().unwrap();
+            panic!("poison health mutex");
+        })
+        .join();
+        let recovery = Recovery {
+            state: &health,
+            epoch: 1,
+            probe: true,
+        };
+        drop(recovery);
+        drop(instance);
+    }
 }
 
 #[cfg(test)]

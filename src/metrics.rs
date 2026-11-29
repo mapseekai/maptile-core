@@ -3,8 +3,8 @@
 //! Exposes two `IntCounterVec`s following martin-core's metric topology
 //! but in the `maptile_*` namespace:
 //!
-//! - [`CACHE_REQUESTS_TOTAL`]: lookups for caches WITHOUT a zoom
-//!   dimension (sprite, font, style — placeholder for future).
+//! - [`CACHE_REQUESTS_TOTAL`]: lookups for caches keyed without a zoom
+//!   dimension (such as style lookups), labeled by `cache` and `result`.
 //! - [`TILE_CACHE_REQUESTS_TOTAL`]: lookups for caches keyed by tile
 //!   coordinates, with a `zoom` label. Counts each online [`crate::service::TileStack`]
 //!   cache lookup and each successful [`crate::cache::TileCache::get_or_insert`] call.
@@ -17,11 +17,11 @@ use std::sync::LazyLock;
 
 use prometheus::{IntCounterVec, Opts};
 
-/// Cache lookups WITHOUT zoom dimension.
+/// Cache lookups without a zoom dimension.
 ///
 /// Labels:
-/// - `cache`: cache type (e.g. "sprite", "font", "style")
-/// - `result`: "hit" | "miss"
+/// - `cache`: cache identifier (for example `"style"`)
+/// - `result`: `"hit"` | `"miss"`
 pub static CACHE_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
     register_counter_vec(
         "maptile_cache_requests_total",

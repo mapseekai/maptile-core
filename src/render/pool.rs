@@ -11,10 +11,6 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-#[cfg(debug_assertions)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(debug_assertions)]
-use std::sync::{Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 /// Pool configuration.
@@ -254,48 +250,9 @@ pub struct RendererPool {
     workers: WorkerGroup<RenderedImage>,
 }
 
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub struct RenderQueueAdmissionForTest {
-    _receiver: tokio::sync::oneshot::Receiver<MaptileResult<RenderedImage>>,
-}
-
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub struct BlockingRenderControlForTest {
-    entered: mpsc::Receiver<()>,
-    release: mpsc::Sender<()>,
-}
-
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub struct BlockingRenderReleaseForTest {
-    release: mpsc::Sender<()>,
-}
-
-#[cfg(debug_assertions)]
-impl BlockingRenderControlForTest {
-    pub fn wait_entered(&self, timeout: std::time::Duration) -> MaptileResult<()> {
-        self.entered.recv_timeout(timeout).map_err(|error| {
-            MaptileError::Render(format!("blocking test renderer did not enter: {error}"))
-        })
-    }
-
-    pub fn release(&self) {
-        let _ = self.release.send(());
-    }
-
-    pub fn release_on_drop(&self) -> BlockingRenderReleaseForTest {
-        BlockingRenderReleaseForTest {
-            release: self.release.clone(),
-        }
-    }
-}
-
-#[cfg(debug_assertions)]
-impl Drop for BlockingRenderReleaseForTest {
-    fn drop(&mut self) {
-        let _ = self.release.send(());
+impl std::fmt::Debug for RendererPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RendererPool").finish_non_exhaustive()
     }
 }
 
@@ -312,92 +269,6 @@ impl RendererPool {
             },
         )?;
         Ok(Self { workers })
-    }
-
-    #[cfg(debug_assertions)]
-    #[doc(hidden)]
-    pub fn new_blocking_for_test(
-        cfg: PoolConfig,
-    ) -> MaptileResult<(Self, BlockingRenderControlForTest)> {
-        struct BlockingBackend {
-            first: Arc<AtomicBool>,
-            entered: mpsc::Sender<()>,
-            release: Arc<Mutex<mpsc::Receiver<()>>>,
-        }
-
-        impl RenderBackend for BlockingBackend {
-            type Output = RenderedImage;
-
-            fn render(&mut self, _request: &RenderRequest) -> MaptileResult<Self::Output> {
-                if self.first.swap(false, Ordering::SeqCst) {
-                    let _ = self.entered.send(());
-                    self.release
-                        .lock()
-                        .expect("blocking test release receiver should not be poisoned")
-                        .recv_timeout(std::time::Duration::from_secs(2))
-                        .map_err(|error| {
-                            MaptileError::Render(format!(
-                                "blocking test renderer release timed out: {error}"
-                            ))
-                        })?;
-                }
-                Err(MaptileError::Render(
-                    "blocking test renderer released".into(),
-                ))
-            }
-
-            fn reset(&mut self) {}
-        }
-
-        let validated = cfg.validated()?;
-        let first = Arc::new(AtomicBool::new(true));
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let release_rx = Arc::new(Mutex::new(release_rx));
-        let workers = spawn_worker_group(validated.worker_count, validated.queue_capacity, {
-            let first = first.clone();
-            let entered = entered_tx.clone();
-            let release = release_rx.clone();
-            move |_| BlockingBackend {
-                first: first.clone(),
-                entered: entered.clone(),
-                release: release.clone(),
-            }
-        })?;
-        Ok((
-            Self { workers },
-            BlockingRenderControlForTest {
-                entered: entered_rx,
-                release: release_tx,
-            },
-        ))
-    }
-
-    #[cfg(debug_assertions)]
-    #[doc(hidden)]
-    pub async fn enqueue_for_test(&self) -> MaptileResult<RenderQueueAdmissionForTest> {
-        let (response, receiver) = tokio::sync::oneshot::channel();
-        self.workers
-            .sender()
-            .send_async(WorkerMessage::Render(RenderJob {
-                request: RenderRequest::for_tile(
-                    "{}",
-                    0,
-                    0,
-                    0,
-                    1,
-                    crate::render::types::RenderFormat::Png,
-                ),
-                response,
-                keepalive: None,
-            }))
-            .await
-            .map_err(|_| {
-                MaptileError::Render("render queue closed before test submission".into())
-            })?;
-        Ok(RenderQueueAdmissionForTest {
-            _receiver: receiver,
-        })
     }
 
     /// Render with a 100 ms queue admission timeout.

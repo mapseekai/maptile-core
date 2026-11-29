@@ -623,6 +623,8 @@ async fn batch_admission_waits_for_twelve_second_backend_cleanup() {
         CREATE SEQUENCE "{s}".started;
         CREATE SEQUENCE "{s}".replacement_started;
         CREATE FUNCTION "{s}".slow_cleanup(z integer,x integer,y integer) RETURNS bytea LANGUAGE plpgsql AS $$
+        DECLARE
+          cleanup_until timestamptz;
         BEGIN
           IF x=0 THEN
             BEGIN
@@ -630,7 +632,16 @@ async fn batch_admission_waits_for_twelve_second_backend_cleanup() {
               PERFORM nextval('{s}.started');
               PERFORM pg_sleep(30);
             EXCEPTION WHEN query_canceled THEN
-              PERFORM pg_sleep(12);
+              -- Keep the simulated cleanup deadline even if a second cancel arrives.
+              cleanup_until := clock_timestamp() + interval '12 seconds';
+              LOOP
+                BEGIN
+                  PERFORM pg_sleep_until(cleanup_until);
+                  EXIT;
+                EXCEPTION WHEN query_canceled THEN
+                  NULL;
+                END;
+              END LOOP;
             END;
           ELSIF x=1 THEN
             PERFORM nextval('{s}.replacement_started'); PERFORM pg_sleep(1);

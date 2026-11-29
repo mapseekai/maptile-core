@@ -282,7 +282,10 @@ impl QueryConnection {
                 .await
                 .map_err(MaptileError::backend)?;
         }
-        self.pending.take().unwrap().release(false);
+        self.pending
+            .take()
+            .expect("query is in progress")
+            .release(false);
         Ok(())
     }
 }

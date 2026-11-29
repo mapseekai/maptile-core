@@ -13,9 +13,8 @@ pub use local::LocalPmtilesSource;
 #[doc(inline)]
 pub use reader::PmtDirectoryCache;
 
-/// Re-export of the upstream PMTiles archive writer so that downstream
-/// consumers building maptile-server admin / ingest endpoints don't need a
-/// direct `pmtiles` dep.
+/// Re-export of the upstream PMTiles archive writer so callers building
+/// archive ingest or maintenance workflows do not need a direct `pmtiles` dep.
 #[cfg(feature = "cloud")]
 pub use pmtiles::{AsyncPmTilesReader, ObjectStoreBackend};
 
@@ -37,14 +36,12 @@ pub struct PmtilesConfig {
 }
 
 fn checked_coord(xyz: crate::sources::TileCoord) -> MaptileResult<pmtiles::TileCoord> {
-    if xyz.z > 30 || xyz.x >= (1_u32 << xyz.z) || xyz.y >= (1_u32 << xyz.z) {
-        return Err(MaptileError::InvalidRequest(format!(
+    pmtiles::TileCoord::new(xyz.z, xyz.x, xyz.y).map_err(|_| {
+        MaptileError::InvalidRequest(format!(
             "invalid tile coordinate {}/{}/{}",
             xyz.z, xyz.x, xyz.y
-        )));
-    }
-    pmtiles::TileCoord::new(xyz.z, xyz.x, xyz.y)
-        .map_err(|_| MaptileError::InvalidRequest("invalid tile coordinate".into()))
+        ))
+    })
 }
 
 // Follow archive directory entries rather than guessing occupied coordinates.
@@ -103,7 +100,7 @@ fn pmt_compression_to_encoding(c: pmtiles::Compression) -> MaptileResult<TileEnc
 
 /// Header bounds and zooms do not identify tile content. Prefer the archive's
 /// storage validator and size; otherwise isolate this open generation so a
-/// reconstructed source never reuses unverifiable cold-cache entries.
+/// reconstructed source never reuses stale cached tiles.
 fn archive_content_version(path: &str, validator: Option<&str>) -> ContentVersion {
     let Some(validator) = validator.filter(|v| !v.is_empty()) else {
         return ContentVersion::new_generation();

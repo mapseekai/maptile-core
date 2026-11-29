@@ -1,6 +1,5 @@
 //! Bridge between [`RasterImage`] and the RGBA8 buffers used by image encoders.
 
-use crate::error::MaptileResult;
 use crate::raster::image::RasterImage;
 
 /// Flatten a [`RasterImage`] into a `width * height * 4` RGBA byte buffer.
@@ -143,12 +142,6 @@ fn fill_rgba_4band(out: &mut [u8], r: &[f32], g: &[f32], b: &[f32], a: &[f32], m
     }
 }
 
-/// Build a 4-band RGBA `RasterImage` from a flat byte buffer (delegates to
-/// [`RasterImage::from_rgba8`]).
-pub fn raster_from_rgba(rgba: &[u8], width: u32, height: u32) -> MaptileResult<RasterImage> {
-    RasterImage::from_rgba8(rgba, width, height)
-}
-
 #[inline]
 pub(super) fn clamp_to_u8(v: f32) -> u8 {
     if v.is_nan() || v <= 0.0 {
@@ -207,11 +200,11 @@ mod tests {
     }
 
     #[test]
-    fn rgba_round_trips_through_raster_from_rgba() {
+    fn rgba_round_trips_through_from_rgba8() {
         let original = vec![
             10, 20, 30, 255, 40, 50, 60, 200, 70, 80, 90, 128, 1, 2, 3, 4,
         ];
-        let img = raster_from_rgba(&original, 2, 2).unwrap();
+        let img = RasterImage::from_rgba8(&original, 2, 2).unwrap();
         let back = rgba_from_raster(&img);
         assert_eq!(back, original);
     }

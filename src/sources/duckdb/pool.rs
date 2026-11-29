@@ -66,9 +66,7 @@ struct State {
 
 impl Admission {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state.lock().expect("duckdb admission mutex poisoned")
     }
 }
 
@@ -108,7 +106,9 @@ impl Drop for Request {
         drop(self.snapshot_file.take());
         drop(self.extra_lease.take());
         drop(self.permit.take());
-        self.admission.lock().active.remove(&self.id);
+        if let Ok(mut state) = self.admission.state.lock() {
+            state.active.remove(&self.id);
+        }
         self.admission.idle.notify_waiters();
     }
 }

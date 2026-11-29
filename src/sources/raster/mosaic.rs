@@ -66,6 +66,30 @@ pub struct MosaicMember {
     pub bbox_wgs84: [f64; 4],
 }
 
+fn redact_url_for_debug(raw: &str) -> String {
+    let base = raw.split(['?', '#']).next().unwrap_or(raw);
+    let Some(scheme_end) = base.find("://") else {
+        return base.to_owned();
+    };
+    let (scheme_prefix, rest) = base.split_at(scheme_end + 3);
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(authority_end);
+    match authority.rfind('@') {
+        Some(at) => format!("{scheme_prefix}***@{}{path}", &authority[at + 1..]),
+        None => base.to_owned(),
+    }
+}
+
+impl std::fmt::Debug for MosaicMember {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MosaicMember")
+            .field("url", &redact_url_for_debug(&self.url))
+            .field("source_id", &self.source_id)
+            .field("bbox_wgs84", &self.bbox_wgs84)
+            .finish()
+    }
+}
+
 pub struct MosaicSourceConfig {
     pub id: String,
     pub members: Vec<MosaicMember>,
@@ -87,6 +111,19 @@ pub struct MosaicSourceConfig {
     pub store: Option<Arc<dyn ObjectStore>>,
 }
 
+impl std::fmt::Debug for MosaicSourceConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MosaicSourceConfig")
+            .field("id", &self.id)
+            .field("members", &self.members)
+            .field("pixel_selection", &self.pixel_selection)
+            .field("bounds", &self.bounds)
+            .field("srid", &self.srid)
+            .field("has_store", &self.store.is_some())
+            .finish()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // MosaicSource
 // ---------------------------------------------------------------------------
@@ -102,6 +139,17 @@ pub struct MosaicSource {
     cache_zoom: crate::cache::CacheZoomRange,
     content_version: crate::cache::ContentVersion,
     immutable: bool,
+}
+
+impl std::fmt::Debug for MosaicSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MosaicSource")
+            .field("id", &self.id)
+            .field("pixel_selection", &self.pixel_selection)
+            .field("cache_zoom", &self.cache_zoom)
+            .field("immutable", &self.immutable)
+            .finish_non_exhaustive()
+    }
 }
 
 impl MosaicSource {
@@ -319,12 +367,45 @@ mod tests {
 
     #[test]
     fn persisted_selection_accepts_only_canonical_values() {
+        fn assert_debug<T: std::fmt::Debug>() {}
+        assert_debug::<MosaicMember>();
+        assert_debug::<MosaicSourceConfig>();
+        assert_debug::<MosaicSource>();
+
         for value in ["first", "highest", "lowest", "mean", "median"] {
             assert!(pixel_selection_from_str(value).is_ok(), "{value}");
         }
         for value in ["max", "min", "average", "last", "", " First"] {
             assert!(pixel_selection_from_str(value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn mosaic_debug_redacts_url_credentials_and_presigned_query() {
+        let member = MosaicMember {
+            url: "https://user:supersecret@minio.example.com/bucket/scene.tif?X-Amz-Signature=deadbeef#frag".into(),
+            source_id: "scene-1".into(),
+            bbox_wgs84: [-1.0, -1.0, 1.0, 1.0],
+        };
+        let member_dbg = format!("{member:?}");
+        assert!(!member_dbg.contains("user"));
+        assert!(!member_dbg.contains("supersecret"));
+        assert!(!member_dbg.contains("X-Amz-Signature"));
+        assert!(!member_dbg.contains("deadbeef"));
+        assert!(member_dbg.contains("https://***@minio.example.com/bucket/scene.tif"));
+
+        let cfg = MosaicSourceConfig {
+            id: "mosaic-1".into(),
+            members: vec![member],
+            pixel_selection: MosaicPixelSelection::First,
+            bounds: None,
+            srid: None,
+            store: None,
+        };
+        let cfg_dbg = format!("{cfg:?}");
+        assert!(!cfg_dbg.contains("supersecret"));
+        assert!(!cfg_dbg.contains("deadbeef"));
+        assert!(cfg_dbg.contains("has_store: false"));
     }
 
     #[tokio::test]

@@ -60,6 +60,18 @@ DuckDB/GeoParquet 查询的中断句柄由借用连接的局部 guard 管理，�
 
 发现清单中出现重复源 ID 或工厂返回不同的 ID 时，`SourceCatalog::reconcile` 返回 `Config`。构建和校验失败时保留当前目录。 [目录发布与生命周期](architecture.md#目录发布与生命周期)
 
+### 废弃 API 与依赖清理
+
+移除生产未使用的 `EffectiveStyle::style_hash`、`EffectiveStyle::canonical_style_hash`、`canonical_style_hash_from_parts`、`FilterHash`、`canonical_filter_hash` 以及 `ahash` 依赖，保留 `StyleHash`、`ContentVersion` 与 `canonical_render_hash`。同步移除无生产调用的 `RasterImage::from_gdal_buffers` 与 `raster_from_rgba`（请直接使用 `RasterImage::from_rgba8`）。
+
+`PostgresFunctionSource::open` 现在显式拒绝非禁用的遗留 `PostgresFunctionConfig::cache_zoom` 并返回 `MaptileError::Config`（传 `None` 或 `CacheZoomRange::disabled()` 仍可兼容打开），防止配置被静默忽略。
+
+### 公共解析错误、并发预算配置与可观测性
+
+为 `RenderFormat::from_str` 与 `ResamplingMethod::from_str` 引入具名错误类型 `ParseRenderFormatError` 与 `ParseResamplingMethodError`（均实现 `std::error::Error` 与 `From<...> for MaptileError`），替代原有 `()` 与 `String` 错误签名；`StaticTargetError` 添加 `#[non_exhaustive]`，外部 `match` 须保留 `_` 通配分支。
+
+新增受控进程级一次性配置入口 `sources::raster_coverage::configure_concurrency(limit)` 与 `sources::configure_request_concurrency(limit)`（在 `agtiff` 特性下可用，保留默认 2 / 64 上限），并在主要服务、目录、样式、镶嵌和渲染公共类型上补齐 `Debug` 与 `#[must_use]`。
+
 ### 错误分类
 
 渲染队列入队超时改为 `CapacityExhausted`；本地样式存储对未知 ID 返回新增的 `StyleNotFound`，文件检查、读取和 JSON 解析失败返回 `StyleFile { id, path, source }`，底层 `source` 保留 `Io` / `Json`。调用方应更新原先匹配 `Render` / `Style`、直接匹配样式 `Io` / `Json` 或解析错误字符串的逻辑。

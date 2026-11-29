@@ -4,7 +4,6 @@ use std::{
 };
 
 use composite_mvt::{Compression, MvtComposer, MvtSource};
-use tokio::sync::Semaphore;
 
 use super::{CompiledComposite, CompositeDeclaration, CompositeLimits, DuplicateLayer, Member};
 use crate::{
@@ -20,17 +19,7 @@ pub(in crate::control) fn compile_graph(
     declarations: &[CompositeDeclaration],
     limits: CompositeLimits,
 ) -> MaptileResult<HashMap<Arc<str>, Arc<CompiledComposite>>> {
-    if limits.max_depth == 0
-        || limits.max_depth > 64
-        || limits.max_leaves == 0
-        || limits.max_concurrency == 0
-        || limits.max_concurrency > Semaphore::MAX_PERMITS
-        || limits.max_decoded_bytes == 0
-        || limits.max_compressed_bytes == 0
-        || limits.max_work_bytes == 0
-    {
-        return Err(MaptileError::Config("invalid composite limits".into()));
-    }
+    limits.validate()?;
     let mut defs = HashMap::new();
     for decl in declarations {
         for member in &decl.members {

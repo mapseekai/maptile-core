@@ -1,3 +1,5 @@
+//! Catalog service wiring versioned source snapshots, caching, and request coalescing.
+
 use futures_util::FutureExt;
 
 use super::{ReadMode, ValidatedTileRequest};
@@ -7,17 +9,29 @@ use crate::{
     },
     control::{CompositeLimits, SourceCatalog, SourceDescriptor},
     core::response::TileOutcome,
-    error::{MaptileError, MaptileResult},
+    error::MaptileResult,
     sources::{MosaicPixelSelection, TileQuery, effective_pixel_selection},
 };
 
+/// Coordinates a [`SourceCatalog`], shared [`TileCache`], and in-flight fill deduplication.
 pub struct CatalogService {
     flights: Flights,
     catalog: SourceCatalog,
     cache: TileCache,
 }
 
+impl std::fmt::Debug for CatalogService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogService")
+            .field("catalog", &self.catalog)
+            .field("cache", &self.cache)
+            .finish_non_exhaustive()
+    }
+}
+
 impl CatalogService {
+    /// Construct a catalog service using default [`CompositeLimits`].
+    #[must_use]
     pub fn new(cache: TileCache) -> Self {
         Self {
             catalog: SourceCatalog::default(),
@@ -25,24 +39,23 @@ impl CatalogService {
             flights: Default::default(),
         }
     }
+
+    /// Construct a catalog service with explicit [`CompositeLimits`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::MaptileError::Config`] if any limit in `limits` is invalid.
     pub fn with_limits(cache: TileCache, limits: CompositeLimits) -> MaptileResult<Self> {
-        if limits.max_concurrency == 0
-            || limits.max_concurrency > tokio::sync::Semaphore::MAX_PERMITS
-            || limits.max_leaves == 0
-            || limits.max_depth == 0
-            || limits.max_depth > 64
-            || limits.max_decoded_bytes == 0
-            || limits.max_compressed_bytes == 0
-            || limits.max_work_bytes == 0
-        {
-            return Err(MaptileError::Config("invalid composite limits".into()));
-        }
+        limits.validate()?;
         Ok(Self {
             catalog: SourceCatalog::new(limits),
             cache,
             flights: Default::default(),
         })
     }
+
+    /// Return the underlying versioned [`SourceCatalog`].
+    #[must_use]
     pub fn catalog(&self) -> &SourceCatalog {
         &self.catalog
     }
