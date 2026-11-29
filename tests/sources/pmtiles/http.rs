@@ -2,16 +2,19 @@
 //!
 //! Serve real byte ranges from an in-process HTTP server.
 
-use maptile_core::sources::pmtiles::{HttpPmtilesSource, PmtilesConfig};
+use maptile_core::sources::pmtiles::{HttpPmtilesSource, PmtDirectoryCache, PmtilesConfig};
 use maptile_core::sources::{TileCoord, TileFormat, TileSource};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 const FIXTURE_PATH: &str = "tests/fixtures/sample.pmtiles";
+
+#[path = "../../common/pmtiles.rs"]
+mod fixture;
 
 /// Start a minimal HTTP/1.1 server that serves a single static byte slice.
 /// Every `GET` request with a `Range: bytes=X-Y` header receives a `206`
@@ -22,10 +25,12 @@ async fn start_range_server(
     data: Arc<Vec<u8>>,
     unavailable: Arc<AtomicBool>,
     content_encoding: Arc<Mutex<&'static str>>,
-) -> (u16, tokio::sync::oneshot::Sender<()>) {
+) -> (u16, tokio::sync::oneshot::Sender<()>, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
 
     tokio::spawn(async move {
         loop {
@@ -33,6 +38,7 @@ async fn start_range_server(
                 _ = &mut shutdown_rx => break,
                 res = listener.accept() => {
                     let (stream, _) = res.unwrap();
+                    count.fetch_add(1, Ordering::Relaxed);
                     let data = data.clone();
                     let content_encoding = *content_encoding.lock().unwrap();
                     tokio::spawn(handle_connection(
@@ -43,7 +49,7 @@ async fn start_range_server(
         }
     });
 
-    (port, shutdown_tx)
+    (port, shutdown_tx, requests)
 }
 
 async fn handle_connection(
@@ -127,7 +133,7 @@ async fn open_and_get_tile_over_http() {
     let data = Arc::new(bytes);
 
     let unavailable = Arc::new(AtomicBool::new(false));
-    let (port, _shutdown) =
+    let (port, _shutdown, _) =
         start_range_server(data, unavailable.clone(), Arc::new(Mutex::new(""))).await;
 
     let cfg = PmtilesConfig {
@@ -155,13 +161,60 @@ async fn open_and_get_tile_over_http() {
 }
 
 #[tokio::test]
+async fn concurrent_readers_share_one_http_leaf_range() {
+    let unavailable = Arc::new(AtomicBool::new(false));
+    let (port, _shutdown, requests) = start_range_server(
+        Arc::new(fixture::leaf_archive(0)),
+        unavailable.clone(),
+        Arc::new(Mutex::new("")),
+    )
+    .await;
+    let cfg = PmtilesConfig {
+        id: "first".into(),
+        path: format!("http://127.0.0.1:{port}/map.pmtiles"),
+        serve_as: None,
+        description: None,
+    };
+    let cache = PmtDirectoryCache::default();
+    let first = HttpPmtilesSource::open_with_cache(cfg.clone(), cache.clone())
+        .await
+        .unwrap();
+    let second = HttpPmtilesSource::open_with_cache(
+        PmtilesConfig {
+            id: "second".into(),
+            ..cfg
+        },
+        cache.clone(),
+    )
+    .await
+    .unwrap();
+    let coord = fixture::coord(4_999);
+    unavailable.store(true, Ordering::Release);
+    let failed = first.get_tile(coord, None).await.unwrap_err();
+    assert_eq!(failed.kind(), maptile_core::error::ErrorKind::Unavailable);
+    unavailable.store(false, Ordering::Release);
+    let start = requests.load(Ordering::Relaxed);
+    let (a, b) =
+        tokio::try_join!(first.get_tile(coord, None), second.get_tile(coord, None)).unwrap();
+    assert_eq!(a.data.as_ref(), 4_999u64.to_le_bytes());
+    assert_eq!(a.data, b.data);
+    assert_eq!(
+        requests.load(Ordering::Relaxed) - start,
+        3,
+        "one leaf range and two tile ranges"
+    );
+    cache.run_pending_tasks().await;
+    assert!(cache.weighted_size() > 0);
+}
+
+#[tokio::test]
 async fn rejects_non_identity_codings_on_open_and_tile_read() {
     use maptile_core::error::MaptileError;
 
     let data = Arc::new(tokio::fs::read(FIXTURE_PATH).await.unwrap());
     let identity = "Content-Encoding: iDeNtItY,\tIDENTITY\r\nContent-Encoding: identity\r\n";
     let codings = Arc::new(Mutex::new(identity));
-    let (port, _shutdown) =
+    let (port, _shutdown, _) =
         start_range_server(data, Arc::new(AtomicBool::new(false)), codings.clone()).await;
     let cfg = PmtilesConfig {
         id: "coded".into(),

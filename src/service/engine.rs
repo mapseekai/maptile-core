@@ -54,12 +54,38 @@ impl CatalogService {
         &self,
         pinned: &ValidatedTileRequest<'_>,
     ) -> MaptileResult<TileOutcome> {
+        let bypass = !pinned
+            .descriptor()
+            .cache_zoom
+            .contains(pinned.request.coord.z)
+            || pinned
+                .request
+                .target
+                .query
+                .is_some_and(TileQuery::bypasses_cache);
+        let span = tracing::debug_span!(
+            "tile.canonical",
+            source_id = pinned.descriptor().id.as_ref(),
+            z = pinned.request.coord.z,
+            generation = pinned.generation(),
+            cache_bypass = bypass,
+            cache_hit = tracing::field::Empty,
+            outcome = tracing::field::Empty,
+            error_kind = tracing::field::Empty
+        );
+        super::observe_read(&span, self.read_with_cache(pinned, bypass, &span)).await
+    }
+
+    async fn read_with_cache(
+        &self,
+        pinned: &ValidatedTileRequest<'_>,
+        bypass: bool,
+        span: &tracing::Span,
+    ) -> MaptileResult<TileOutcome> {
         let request = pinned.request;
         let query = request.target.query;
         let descriptor = pinned.descriptor();
-        if !descriptor.cache_zoom.contains(request.coord.z)
-            || query.is_some_and(TileQuery::bypasses_cache)
-        {
+        if bypass {
             let result = pinned
                 .entry
                 .read(request.coord, query, self.limits())
@@ -69,14 +95,17 @@ impl CatalogService {
         }
         let style = query.and_then(|q| q.style);
         let (selection, style_hash) = render_identity(descriptor, query);
-        let mut identity = blake3::Hasher::new();
-        identity.update(&crate::cache::hashing::CACHE_SCHEMA_VERSION.to_le_bytes());
-        identity.update(descriptor.revision.as_bytes());
-        identity.update(request.target.scope.as_bytes());
+        let version = {
+            let mut identity = blake3::Hasher::new();
+            identity.update(&crate::cache::hashing::CACHE_SCHEMA_VERSION.to_le_bytes());
+            identity.update(descriptor.revision.as_bytes());
+            identity.update(request.target.scope.as_bytes());
+            ContentVersion::from_bytes(*identity.finalize().as_bytes())
+        };
         let coord = request.coord;
         let key = TileCacheKey::new(
             descriptor.id.clone(),
-            ContentVersion::from_bytes(*identity.finalize().as_bytes()),
+            version,
             coord.z,
             coord.x,
             coord.y,
@@ -84,6 +113,7 @@ impl CatalogService {
         );
         let online = matches!(pinned.mode, ReadMode::Online);
         let cached = self.cache.lookup(&key, online).await;
+        span.record("cache_hit", cached.is_some());
         #[cfg(feature = "metrics")]
         if online {
             crate::metrics::record_tile_cache_lookup(coord.z, cached.is_some());

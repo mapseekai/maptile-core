@@ -80,6 +80,8 @@ impl Drop for Work {
 }
 
 impl CompiledComposite {
+    #[tracing::instrument(name = "tile.composite", level = "debug", skip_all,
+        fields(source_id = self.descriptor.id.as_ref(), z = coord.z, members = self.members.len()))]
     pub(in crate::control) async fn read(
         &self,
         coord: TileCoord,
@@ -194,6 +196,7 @@ impl CompiledComposite {
             let output_work = budget.reserve(total)?;
             let composer = composer.clone();
             let (data, output_work) = transport::run_blocking(move || {
+                let _span = tracing::debug_span!("mvt.compose", members = raw.len()).entered();
                 let data = composer
                     .compose(&raw)
                     .map_err(|e| MaptileError::Transcode(format!("composite: {e}")))?;

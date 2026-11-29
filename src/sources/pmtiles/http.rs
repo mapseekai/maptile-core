@@ -1,7 +1,8 @@
 //! HTTP remote PMTiles source.
 
 use super::{
-    PmtilesConfig, archive_content_version, pmt_compression_to_encoding, pmt_tile_type_to_format,
+    PmtDirectoryCache, PmtilesConfig, archive_content_version, pmt_compression_to_encoding,
+    pmt_tile_type_to_format,
     reader::{IO_TIMEOUT, Reader},
 };
 use crate::cache::ContentVersion;
@@ -146,7 +147,6 @@ pub struct HttpPmtilesSource {
     reader: Arc<Reader<HttpBackend>>,
     tj: TileJSON,
     info: TileInfo,
-    content_version: ContentVersion,
 }
 
 impl std::fmt::Debug for HttpPmtilesSource {
@@ -160,21 +160,36 @@ impl std::fmt::Debug for HttpPmtilesSource {
 
 impl HttpPmtilesSource {
     pub async fn open(cfg: PmtilesConfig) -> MaptileResult<Self> {
+        Self::open_with_cache(cfg, PmtDirectoryCache::default()).await
+    }
+
+    /// Open an HTTP archive using the supplied shared leaf directory cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if range reads fail, the archive has no strong ETag,
+    /// or the archive is invalid or unsupported.
+    pub async fn open_with_cache(
+        cfg: PmtilesConfig,
+        directories: PmtDirectoryCache,
+    ) -> MaptileResult<Self> {
         let client = range_http_client_builder()
             .user_agent(concat!("maptile-core/", env!("CARGO_PKG_VERSION")))
             .timeout(IO_TIMEOUT)
             .build()
             .map_err(MaptileError::backend)?;
-        let reader = Reader::open(HttpBackend {
-            client,
-            url: cfg.path.clone(),
-            identity: OnceLock::new(),
-        })
+        let reader = Reader::open(
+            HttpBackend {
+                client,
+                url: cfg.path.clone(),
+                identity: OnceLock::new(),
+            },
+            directories,
+            |validator| {
+                archive_content_version(&cfg.path, validator.filter(|v| v.starts_with("etag:")))
+            },
+        )
         .await?;
-        let stable = reader
-            .version()
-            .filter(|version| version.starts_with("etag:"));
-        let content_version = archive_content_version(&cfg.path, stable);
         let native_info = TileInfo {
             format: pmt_tile_type_to_format(reader.header.tile_type)?,
             encoding: pmt_compression_to_encoding(reader.header.tile_compression)?,
@@ -188,7 +203,6 @@ impl HttpPmtilesSource {
             cfg,
             reader: Arc::new(reader),
             tj,
-            content_version,
         })
     }
 }
@@ -204,7 +218,7 @@ impl TileSource for HttpPmtilesSource {
     }
 
     fn content_version(&self) -> ContentVersion {
-        self.content_version
+        self.reader.content_version
     }
 
     fn tilejson(&self) -> &TileJSON {

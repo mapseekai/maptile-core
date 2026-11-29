@@ -103,6 +103,7 @@ render-opengl = ["render", "maplibre_native/opengl"]
 stac = ["agtiff", "dep:reqwest"]
 
 [dev-dependencies]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 quick-xml = "0.42"
 tower = {version = "0.5", features = ["util"]}
 arrow-array = "59"

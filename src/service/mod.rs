@@ -8,8 +8,10 @@ pub use export::{BatchPage, ExportCursor, ExportSession};
 
 use std::sync::{Arc, OnceLock};
 
+use futures_util::FutureExt;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use tracing::{Instrument, Span, field};
 
 use self::engine::{CatalogService, check_output};
 use crate::control::{CatalogEntry, CatalogSnapshot, SourceDescriptor};
@@ -151,9 +153,20 @@ impl TileStack {
 
     pub async fn read(&self, request: TileRequest<'_>) -> MaptileResult<TileOutcome> {
         let snapshot = self.engine.catalog().snapshot();
-        let entry = snapshot.entry(request.target.source, self.engine.limits())?;
-        self.dispatch(&snapshot, &entry, request, ReadMode::Online)
-            .await
+        let span = tracing::debug_span!(
+            "tile.read",
+            source_id = request.target.source,
+            z = request.coord.z,
+            generation = snapshot.generation(),
+            outcome = field::Empty,
+            error_kind = field::Empty
+        );
+        observe_read(&span, async {
+            let entry = snapshot.entry(request.target.source, self.engine.limits())?;
+            self.dispatch(&snapshot, &entry, request, ReadMode::Online)
+                .await
+        })
+        .await
     }
 
     async fn dispatch(
@@ -258,6 +271,27 @@ impl TileStack {
             .snapshot()
             .entry(target.source, self.engine.limits())
     }
+}
+
+fn observe_read(
+    span: &Span,
+    read: impl Future<Output = MaptileResult<TileOutcome>>,
+) -> impl Future<Output = MaptileResult<TileOutcome>> {
+    read.instrument(span.clone()).map(|result| {
+        if !span.is_disabled() {
+            let outcome = match &result {
+                Ok(TileOutcome::Present(_)) => "present",
+                Ok(TileOutcome::NoTile) => "no_tile",
+                Ok(TileOutcome::Partial { .. }) => "partial",
+                Err(error) => {
+                    span.record("error_kind", field::debug(error.kind()));
+                    "error"
+                }
+            };
+            span.record("outcome", outcome);
+        }
+        result
+    })
 }
 
 async fn bounded<T>(

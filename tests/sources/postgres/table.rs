@@ -2,6 +2,8 @@
 
 #[path = "../../common/mod.rs"]
 mod common;
+#[path = "../../common/traces.rs"]
+mod traces;
 
 use maptile_core::sources::postgres::{
     PoolSettings, PostgresPool, PostgresTableConfig, PostgresTableSource,
@@ -49,6 +51,7 @@ fn cfg_for(schema: &str, table: &str) -> PostgresTableConfig {
 
 #[tokio::test]
 async fn batch_matches_individual_tiles_including_empty_and_duplicate_coordinates() {
+    use tracing::Instrument;
     let Some(dsn) = common::postgres::pg_dsn() else {
         return;
     };
@@ -88,7 +91,24 @@ async fn batch_matches_individual_tiles_including_empty_and_duplicate_coordinate
             TileCoord { z: 0, x: 0, y: 0 },
             TileCoord { z: 14, x: 0, y: 0 },
         ];
-        let batch = source.read_tile_batch(&coords, None).await.unwrap();
+        let traces = traces::Traces::default();
+        let _subscriber = traces.subscribe();
+        let batch = source
+            .read_tile_batch(&coords, None)
+            .instrument(tracing::info_span!("batch"))
+            .await
+            .unwrap();
+        assert_eq!(
+            traces.count(&["batch", "postgres.acquire"], &[("batch", "true")]),
+            1
+        );
+        assert_eq!(
+            traces.count(
+                &["batch", "postgres.query"],
+                &[("source_id", "t"), ("tiles", "6")]
+            ),
+            1
+        );
         assert_eq!(batch.len(), coords.len());
         assert!(batch[1].data.is_empty());
         assert!(!batch[0].data.is_empty());
@@ -105,6 +125,60 @@ async fn batch_matches_individual_tiles_including_empty_and_duplicate_coordinate
                 maptile_core::sources::TileEncoding::Uncompressed
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn query_span_includes_failed_statement_preparation() {
+    use maptile_core::error::MaptileError;
+    use tokio_postgres::error::SqlState;
+    use tracing::Instrument;
+
+    let Some(dsn) = common::postgres::pg_dsn() else {
+        return;
+    };
+    let guard = common::postgres::SchemaGuard::create(&dsn).await;
+    create_simple_table(&dsn, &guard.name, "original").await;
+    let pool = make_pool(&dsn).await;
+    let mut cfg = cfg_for(&guard.name, "original");
+    cfg.minzoom = Some(0);
+    let source = PostgresTableSource::open(pool.clone(), cfg).await.unwrap();
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "ALTER TABLE \"{}\".original RENAME TO moved",
+            guard.name
+        ))
+        .await
+        .unwrap();
+
+    let traces = traces::Traces::default();
+    let _subscriber = traces.subscribe();
+    let coord = TileCoord { z: 0, x: 0, y: 0 };
+    let single = source
+        .get_tile(coord, None)
+        .instrument(tracing::info_span!("single"))
+        .await
+        .unwrap_err();
+    let batch = source
+        .read_tile_batch(&[coord], None)
+        .instrument(tracing::info_span!("batch"))
+        .await
+        .unwrap_err();
+    for error in [single, batch] {
+        let MaptileError::Backend(cause) = error else {
+            panic!("expected a statement preparation error: {error:?}");
+        };
+        let cause = cause.downcast_ref::<tokio_postgres::Error>().unwrap();
+        assert_eq!(cause.code(), Some(&SqlState::UNDEFINED_TABLE));
+    }
+    for (parent, field) in [("single", ("z", "0")), ("batch", ("tiles", "1"))] {
+        assert_eq!(
+            traces.count(&[parent, "postgres.query"], &[("source_id", "t"), field]),
+            1,
+            "{traces:#?}"
+        );
     }
 }
 

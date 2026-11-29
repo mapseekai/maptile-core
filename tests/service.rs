@@ -13,6 +13,9 @@ use std::sync::{
 };
 use tokio::sync::Notify;
 
+#[path = "common/traces.rs"]
+mod traces;
+
 const ORIGIN: TileCoord = TileCoord { z: 0, x: 0, y: 0 };
 const MVT: TileInfo = TileInfo {
     format: TileFormat::Mvt,
@@ -448,6 +451,135 @@ async fn custom_driver_can_apply_raster_style_independent_of_advertised_tile_for
         assert_eq!(tile.data.as_ref(), &[128, tag]);
         assert_eq!(driver.calls.load(Ordering::SeqCst), expected_calls);
     }
+}
+
+#[tokio::test]
+async fn traces_keep_shared_work_with_its_leader_and_classify_each_waiter() {
+    use tokio_util::sync::CancellationToken;
+    use tracing::Instrument;
+    let traces = traces::Traces::default();
+    let _subscriber = traces.subscribe();
+    let hold = Arc::new(Notify::new());
+    let driver = Arc::new(Driver {
+        hold: Some(hold.clone()),
+        ..Driver::new("sample", "v1", Bytes::new())
+    });
+    let service = engine(driver.clone());
+    let generation = service.catalog().snapshot().generation().to_string();
+    let stack = TileStack::builder(service).build();
+    let target = ReadTarget::new("sample", "public");
+    let cancel = CancellationToken::new();
+    let leader = ReadTarget {
+        cancellation: Some(&cancel),
+        ..target
+    };
+    let mut first = Box::pin(
+        stack
+            .read(leader.at(ORIGIN))
+            .instrument(tracing::info_span!("leader")),
+    );
+    let mut second = Box::pin(
+        stack
+            .read(target.at(ORIGIN))
+            .instrument(tracing::info_span!("follower")),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while driver.calls.load(Ordering::SeqCst) == 0 {
+            assert!(futures::poll!(first.as_mut()).is_pending());
+            tokio::task::yield_now().await;
+        }
+        assert!(futures::poll!(second.as_mut()).is_pending());
+        cancel.cancel();
+        assert!(matches!(first.await, Err(MaptileError::Cancelled)));
+        hold.notify_one();
+        assert!(matches!(second.await.unwrap(), TileOutcome::Present(_)));
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        stack.read(target.at(ORIGIN)).await.unwrap(),
+        TileOutcome::Present(_)
+    ));
+    let expired = ReadTarget {
+        deadline: Some(tokio::time::Instant::now()),
+        ..target
+    };
+    assert!(matches!(
+        stack.read(expired.at(ORIGIN)).await,
+        Err(MaptileError::Deadline)
+    ));
+    hold.notify_one();
+    assert!(matches!(
+        stack
+            .read(target.at(TileCoord { z: 1, x: 0, y: 1 }))
+            .await
+            .unwrap(),
+        TileOutcome::NoTile
+    ));
+
+    assert_eq!(
+        traces.count(
+            &[
+                "leader",
+                "tile.read",
+                "tile.canonical",
+                "tile.fill",
+                "tile.driver"
+            ],
+            &[]
+        ),
+        1,
+        "{traces:#?}"
+    );
+    assert_eq!(traces.count(&["tile.flight"], &[("coalesced", "true")]), 1);
+    assert_eq!(
+        traces.count(&["tile.canonical"], &[("cache_hit", "true")]),
+        1
+    );
+    assert_eq!(
+        traces.count(
+            &["leader", "tile.read"],
+            &[("outcome", "error"), ("error_kind", "Cancelled")]
+        ),
+        1
+    );
+    assert_eq!(
+        traces.count(&["tile.read"], &[("error_kind", "Deadline")]),
+        1
+    );
+    assert_eq!(
+        traces.count(
+            &["tile.read"],
+            &[
+                ("source_id", "sample"),
+                ("generation", &generation),
+                ("z", "1"),
+                ("outcome", "no_tile")
+            ]
+        ),
+        1
+    );
+    assert_eq!(driver.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+#[cfg(feature = "mlt")]
+async fn async_transcoding_keeps_the_host_span_on_the_blocking_worker() {
+    use maptile_core::transcode::transcode_async;
+    use tracing::Instrument;
+    let traces = traces::Traces::default();
+    let _subscriber = traces.subscribe();
+    let _ = transcode_async(Bytes::new(), TileFormat::Mvt, TileFormat::Mlt)
+        .instrument(tracing::info_span!("adapter"))
+        .await
+        .unwrap();
+    assert_eq!(
+        traces.count(
+            &["adapter", "tile.transcode"],
+            &[("from", "mvt"), ("to", "mlt")]
+        ),
+        1
+    );
 }
 
 #[tokio::test]

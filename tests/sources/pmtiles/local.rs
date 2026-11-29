@@ -1,6 +1,9 @@
 use maptile_core::error::MaptileError;
-use maptile_core::sources::pmtiles::{LocalPmtilesSource, PmtilesConfig};
+use maptile_core::sources::pmtiles::{LocalPmtilesSource, PmtDirectoryCache, PmtilesConfig};
 use maptile_core::sources::{TileCoord, TileFormat, TileSource};
+
+#[path = "../../common/pmtiles.rs"]
+mod fixture;
 
 const FIXTURE_PATH: &str = "tests/fixtures/sample.pmtiles";
 
@@ -122,22 +125,8 @@ async fn compact_archive_smaller_than_initial_range_serves_tiles() {
 
 #[tokio::test]
 async fn tiles_are_found_through_leaf_directories() {
-    use pmtiles::{Compression, PmTilesWriter, TileId, TileType};
     let file = tempfile::NamedTempFile::new().unwrap();
-    let mut writer = PmTilesWriter::new(TileType::Mvt)
-        .tile_compression(Compression::None)
-        .internal_compression(Compression::None)
-        .metadata(r#"{"name":"leaves","vector_layers":[{"id":"leaves","fields":{}}]}"#)
-        .create(file.reopen().unwrap())
-        .unwrap();
-    for id in 0u64..5_000 {
-        writer
-            .add_tile(TileId::new(id).unwrap().into(), &id.to_le_bytes())
-            .unwrap();
-    }
-    writer.finalize().unwrap();
-    let bytes = std::fs::read(file.path()).unwrap();
-    assert_ne!(u64::from_le_bytes(bytes[48..56].try_into().unwrap()), 0);
+    std::fs::write(file.path(), fixture::leaf_archive(0)).unwrap();
 
     let source = LocalPmtilesSource::open(PmtilesConfig {
         id: "leaves".into(),
@@ -148,10 +137,63 @@ async fn tiles_are_found_through_leaf_directories() {
     .await
     .unwrap();
     let expected = 4_999u64;
-    let coord: pmtiles::TileCoord = TileId::new(expected).unwrap().into();
-    let (z, x, y) = (coord.z(), coord.x(), coord.y());
-    let tile = source.get_tile(TileCoord { z, x, y }, None).await.unwrap();
+    let tile = source
+        .get_tile(fixture::coord(expected), None)
+        .await
+        .unwrap();
     assert_eq!(tile.data.as_ref(), expected.to_le_bytes());
+}
+
+#[tokio::test]
+async fn shared_leaf_cache_partitions_replaced_archives_and_enforces_one_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("map.pmtiles");
+    let replacement = dir.path().join("replacement.pmtiles");
+    let cfg = PmtilesConfig {
+        id: "map".into(),
+        path: path.to_string_lossy().into_owned(),
+        serve_as: None,
+        description: None,
+    };
+    let coord = fixture::coord(4_999);
+    let first = fixture::leaf_archive(0);
+    let second = fixture::leaf_archive(1);
+    assert_eq!(first.len(), second.len());
+    std::fs::write(&path, first).unwrap();
+    std::fs::write(&replacement, second).unwrap();
+
+    let sizing = PmtDirectoryCache::default();
+    let probe = LocalPmtilesSource::open_with_cache(cfg.clone(), sizing.clone())
+        .await
+        .unwrap();
+    probe.get_tile(coord, None).await.unwrap();
+    sizing.run_pending_tasks().await;
+    let one_leaf = sizing.weighted_size();
+    assert!(one_leaf > 0);
+    let cache = PmtDirectoryCache::new(one_leaf);
+    let old = LocalPmtilesSource::open_with_cache(cfg.clone(), cache.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        old.get_tile(coord, None).await.unwrap().data.as_ref(),
+        4_999u64.to_le_bytes()
+    );
+    cache.run_pending_tasks().await;
+    assert_eq!(cache.weighted_size(), one_leaf);
+
+    std::fs::rename(replacement, path).unwrap();
+    let new = LocalPmtilesSource::open_with_cache(cfg, cache.clone())
+        .await
+        .unwrap();
+    assert_ne!(new.content_version(), old.content_version());
+    for (source, expected) in [(&new, 4_998u64), (&old, 4_999), (&new, 4_998)] {
+        assert_eq!(
+            source.get_tile(coord, None).await.unwrap().data.as_ref(),
+            expected.to_le_bytes()
+        );
+        cache.run_pending_tasks().await;
+        assert_eq!(cache.weighted_size(), one_leaf);
+    }
 }
 
 #[tokio::test]

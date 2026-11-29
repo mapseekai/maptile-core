@@ -17,6 +17,7 @@ use bytes::Bytes;
 use futures_util::TryStreamExt;
 use tilejson::TileJSON;
 use tokio_postgres::types::{ToSql, Type};
+use tracing::Instrument;
 
 use crate::cache::CacheZoomRange;
 use crate::error::{MaptileError, MaptileResult};
@@ -338,21 +339,28 @@ impl TileSource for PostgresTableSource {
         let bbox = query.and_then(|q| q.bbox);
         let pending = self.pool.get_query().await?;
         let conn = pending.connection();
-        let types = [Type::INT4; 3];
-        let stmt = if filter.is_empty() && bbox.is_none() {
-            conn.prepare_typed_cached(&self.inline_query, &types).await
-        } else {
-            let sql = self.single_sql.build(&self.info, &filter, bbox);
-            conn.prepare_typed(&sql, &types).await
-        }
-        .map_err(MaptileError::backend)?;
-        let row = conn
-            .query_one(
+        let row = async {
+            let types = [Type::INT4; 3];
+            let stmt = if filter.is_empty() && bbox.is_none() {
+                conn.prepare_typed_cached(&self.inline_query, &types).await
+            } else {
+                let sql = self.single_sql.build(&self.info, &filter, bbox);
+                conn.prepare_typed(&sql, &types).await
+            }
+            .map_err(MaptileError::backend)?;
+            conn.query_one(
                 &stmt,
                 &[&i32::from(xyz.z), &(xyz.x as i32), &(xyz.y as i32)],
             )
             .await
-            .map_err(MaptileError::backend)?;
+            .map_err(MaptileError::backend)
+        }
+        .instrument(tracing::debug_span!(
+            "postgres.query",
+            source_id = self.id(),
+            z = xyz.z
+        ))
+        .await?;
         pending.finish().await?;
         tile_response(&row, 0, self.info_meta)
     }
@@ -388,19 +396,19 @@ impl TileSource for PostgresTableSource {
         let ys: Vec<_> = coords.iter().map(|c| c.y as i32).collect();
         let pending = self.pool.get_batch().await?;
         let conn = pending.connection();
-        let types = [
-            Type::INT4_ARRAY,
-            Type::INT4_ARRAY,
-            Type::INT4_ARRAY,
-            Type::BOOL_ARRAY,
-        ];
-        let statement = if let Some(sql) = &dynamic_sql {
-            conn.prepare_typed(sql, &types).await
-        } else {
-            conn.prepare_typed_cached(&self.batch_query, &types).await
-        }
-        .map_err(MaptileError::backend)?;
-        let tiles = {
+        let tiles = async {
+            let types = [
+                Type::INT4_ARRAY,
+                Type::INT4_ARRAY,
+                Type::INT4_ARRAY,
+                Type::BOOL_ARRAY,
+            ];
+            let statement = if let Some(sql) = &dynamic_sql {
+                conn.prepare_typed(sql, &types).await
+            } else {
+                conn.prepare_typed_cached(&self.batch_query, &types).await
+            }
+            .map_err(MaptileError::backend)?;
             let params: [&(dyn ToSql + Sync); 4] = [&zs, &xs, &ys, &enabled];
             let rows = conn
                 .query_raw(&statement, params)
@@ -428,8 +436,14 @@ impl TileSource for PostgresTableSource {
                     "tile batch returned an invalid coordinate count".into(),
                 ));
             }
-            tiles
-        };
+            Ok(tiles)
+        }
+        .instrument(tracing::debug_span!(
+            "postgres.query",
+            source_id = self.id(),
+            tiles = coords.len()
+        ))
+        .await?;
         pending.finish().await?;
         Ok(tiles)
     }

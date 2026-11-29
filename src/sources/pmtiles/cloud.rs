@@ -4,7 +4,8 @@ use crate::cache::ContentVersion;
 use crate::error::{MaptileError, MaptileResult};
 use crate::sources::archive_inspection::ArchiveSourceType;
 use crate::sources::pmtiles::{
-    PmtilesConfig, pmt_compression_to_encoding, pmt_tile_type_to_format, reader::Reader,
+    PmtDirectoryCache, PmtilesConfig, pmt_compression_to_encoding, pmt_tile_type_to_format,
+    reader::Reader,
 };
 use crate::sources::{SourceKind, TileCoord, TileInfo, TileQuery, TileResponse, TileSource};
 use async_trait::async_trait;
@@ -143,7 +144,6 @@ pub struct CloudPmtilesSource {
     reader: Arc<Reader<CloudBackend>>,
     tj: TileJSON,
     info: TileInfo,
-    content_version: ContentVersion,
 }
 
 /// URL schemes that indicate a cloud object storage path.
@@ -167,6 +167,20 @@ impl CloudPmtilesSource {
         cfg: PmtilesConfig,
         store: Arc<dyn object_store::ObjectStore>,
     ) -> MaptileResult<Self> {
+        Self::open_with_store_and_cache(cfg, store, PmtDirectoryCache::default()).await
+    }
+
+    /// Open an object-store archive using the supplied shared leaf directory cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the object URL is invalid, range reads fail,
+    /// or the archive is invalid or unsupported.
+    pub async fn open_with_store_and_cache(
+        cfg: PmtilesConfig,
+        store: Arc<dyn object_store::ObjectStore>,
+        directories: PmtDirectoryCache,
+    ) -> MaptileResult<Self> {
         let url: url::Url = cfg
             .path
             .parse()
@@ -175,14 +189,17 @@ impl CloudPmtilesSource {
         let object_path =
             object_store::path::Path::from_url_path(url.path()).map_err(MaptileError::backend)?;
 
-        let reader = Reader::open(CloudBackend {
-            store,
-            path: object_path,
-            identity: OnceLock::new(),
-        })
-        .await?;
         // An injected store can resolve the same URL and ETag in another account or endpoint.
-        let content_version = ContentVersion::new_generation();
+        let reader = Reader::open(
+            CloudBackend {
+                store,
+                path: object_path,
+                identity: OnceLock::new(),
+            },
+            directories,
+            |_| ContentVersion::new_generation(),
+        )
+        .await?;
 
         let header = &reader.header;
         let native_format = pmt_tile_type_to_format(header.tile_type)?;
@@ -207,7 +224,6 @@ impl CloudPmtilesSource {
             reader: Arc::new(reader),
             tj,
             info,
-            content_version,
         })
     }
 }
@@ -223,7 +239,7 @@ impl TileSource for CloudPmtilesSource {
     }
 
     fn content_version(&self) -> ContentVersion {
-        self.content_version
+        self.reader.content_version
     }
 
     fn tilejson(&self) -> &TileJSON {

@@ -5,6 +5,7 @@ use super::resolver::resolve_srid;
 use super::*;
 use crate::sources::mvt;
 use crate::sources::{GeoParquetSource, TileSource};
+use crate::test_traces::Traces;
 use arrow_array::{
     ArrayRef, BinaryArray, Float64Array, Int64Array, RecordBatch, StringArray, StructArray,
     UInt64Array,
@@ -69,13 +70,24 @@ async fn flatgeobuf_scan_keeps_a_projected_chord_and_empty_tiles() {
 
 #[tokio::test]
 async fn genuine_geoparquet_projects_filters_and_preserves_properties_and_ids() {
+    use tracing::Instrument;
     let fixture = fixture(
         vec![point(10.0, 60.0), point(-100.0, -50.0), None],
         None,
         true,
     );
     let source = GeoParquetSource::open(fixture.config()).unwrap();
-    let bytes = source.get_tile(TILE, None).await.unwrap().data;
+    let traces = Traces::default();
+    let _subscriber = traces.subscribe();
+    let bytes = source
+        .get_tile(TILE, None)
+        .instrument(tracing::info_span!("geoparquet.read"))
+        .await
+        .unwrap()
+        .data;
+    for stage in ["duckdb.admit", "duckdb.acquire", "duckdb.query"] {
+        assert_eq!(traces.count(&["geoparquet.read", stage], &[]), 1, "{stage}");
+    }
     let tile = mvt::decode(&bytes).unwrap();
     let layer = &tile.layers[0];
     assert_eq!(layer.name, "places");

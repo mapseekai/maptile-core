@@ -17,6 +17,7 @@ use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore},
     time::Instant,
 };
+use tracing::{Instrument, instrument::WithSubscriber};
 
 use super::{
     literal,
@@ -381,11 +382,11 @@ impl QueryPool {
             biased;
             () = tokio::time::sleep_until(deadline) => return Err(MaptileError::Deadline),
             () = control.wait_cancelled() => return Err(MaptileError::Cancelled),
-            result = bounded => result?,
+            result = bounded.instrument(tracing::debug_span!("duckdb.admit")) => result?,
         }
         let request = Arc::new(request);
         let pool = self.pool.clone();
-        let task = tokio::spawn(async move {
+        let checkout_and_execute = async move {
             // Deadpool may abandon create or recycle at the phase timeout.
             // Their workers retain the request and slot until they really exit.
             let budget = Some(deadline.saturating_duration_since(Instant::now()));
@@ -396,6 +397,7 @@ impl QueryPool {
             };
             let object = REQUEST
                 .scope(request.clone(), pool.timeout_get(&timeouts))
+                .instrument(tracing::debug_span!("duckdb.acquire"))
                 .await;
             request.check()?;
             let object = object.map_err(|error| match error {
@@ -415,16 +417,23 @@ impl QueryPool {
             // Tuple drop order also disarms and returns the connection
             // when a blocking job is discarded before it starts.
             let job = (binding, object, request);
-            tokio::task::spawn_blocking(move || {
+            crate::transport::spawn_blocking(move || {
                 let job = job;
                 let (_, object, request) = &job;
                 let conn = object.conn.as_ref().expect("checked out connection");
-                let result = request.check().and_then(|()| execute(conn));
+                let result = request
+                    .check()
+                    .and_then(|()| tracing::debug_span!("duckdb.query").in_scope(|| execute(conn)));
                 request.check().and(result)
             })
             .await
             .map_err(MaptileError::backend)?
-        });
+        };
+        let span = tracing::Span::current();
+        // Close the span during the poll that still has the request's subscriber.
+        let task = tokio::spawn(
+            async move { checkout_and_execute.instrument(span).await }.with_current_subscriber(),
+        );
         tokio::select! {
             biased;
             () = tokio::time::sleep_until(deadline) => Err(MaptileError::Deadline),
@@ -541,6 +550,45 @@ mod tests {
         release.send(()).unwrap();
         tokio::time::timeout(timeout, closing).await.unwrap();
         worker.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_duckdb_waiter_closes_trace_parent() {
+        let pool = pool();
+        let timeout = Duration::from_secs(5);
+        let traces = crate::test_traces::Traces::default();
+        let (started, ready) = oneshot::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        {
+            let _subscriber = traces.subscribe();
+            let parent = tracing::info_span!("duckdb.request");
+            let worker = parent.in_scope(|| tracing::info_span!("duckdb.read"));
+            let read = pool
+                .run(Instant::now() + timeout, None, move |_| {
+                    started.send(()).unwrap();
+                    release.recv_timeout(timeout).unwrap();
+                    Ok(())
+                })
+                .instrument(worker);
+            tokio::pin!(read);
+            tokio::select! {
+                result = &mut read => panic!("query finished before cancellation: {result:?}"),
+                ready = ready => ready.unwrap(),
+            }
+            pool.start_close();
+            assert!(matches!(read.await, Err(MaptileError::Cancelled)));
+        }
+        assert_eq!(traces.count(&["duckdb.request"], &[]), 0);
+        resume.send(()).unwrap();
+        tokio::time::timeout(timeout, pool.close()).await.unwrap();
+        tokio::time::timeout(timeout, async {
+            while traces.count(&["duckdb.request"], &[]) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("request span failed to close: {traces:#?}"));
+        assert_eq!(traces.count(&["duckdb.read", "duckdb.query"], &[]), 1);
     }
 
     #[tokio::test]
