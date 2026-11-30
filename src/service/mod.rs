@@ -227,17 +227,19 @@ impl TileStack {
     /// Returns request-validation, missing-source, cancellation, deadline, or backend errors.
     pub async fn read(&self, request: TileRequest<'_>) -> MaptileResult<TileOutcome> {
         let snapshot = self.engine.catalog().snapshot();
+        let generation = snapshot.generation();
         let span = tracing::debug_span!(
             "tile.read",
             source_id = request.target.source,
             z = request.coord.z,
-            generation = snapshot.generation(),
+            generation,
             outcome = field::Empty,
             error_kind = field::Empty
         );
         observe_read(&span, async {
             let entry = snapshot.entry(request.target.source, self.engine.limits())?;
-            self.dispatch(snapshot.generation(), &entry, request, ReadMode::Online)
+            drop(snapshot);
+            self.dispatch(generation, &entry, request, ReadMode::Online)
                 .await
         })
         .await

@@ -3,6 +3,7 @@
 //! This source queries PostgreSQL to get file paths to VRT/COG files,
 //! then uses GDAL to render tiles from those files.
 
+use async_geotiff::style::{TileFormat as AgTileFormat, TileStyle};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gdal::spatial_ref::SpatialRef;
@@ -17,6 +18,7 @@ use super::PostgresPool;
 use super::outdb_types::PostgresOutDbRasterConfig;
 use crate::cache::ContentVersion;
 use crate::error::{MaptileError, MaptileResult};
+use crate::raster::agtiff_style::{rendered_tile_info, to_tile_style};
 use crate::raster::style::EffectiveStyle;
 use crate::raster::style::pipeline;
 use crate::sources::dataset_cache::{self, CachedDataset, DatasetCache};
@@ -181,7 +183,7 @@ impl PostgresOutDbRasterSource {
         style: &EffectiveStyle,
     ) -> MaptileResult<Option<TileResponse>> {
         crate::sources::validate_tile_request(&[TileCoord { z, x, y }], None)?;
-        crate::raster::agtiff_style::to_tile_style(style)?;
+        let tile_style = to_tile_style(style)?;
 
         if z < self.minzoom || z > self.maxzoom {
             return Ok(None);
@@ -236,7 +238,6 @@ impl PostgresOutDbRasterSource {
         }
 
         let base_style = style.clone();
-        let tile_size = style.tile_size;
         // Resolve all datasets up front (async, may open OFF-lock via
         // spawn_blocking). The blocking renderer below only takes the
         // already-resolved Arcs and locks them with `blocking_lock`.
@@ -263,7 +264,8 @@ impl PostgresOutDbRasterSource {
             entries.push(ds);
         }
 
-        Self::render_tile_blocking(entries, min_x, min_y, max_x, max_y, tile_size, base_style).await
+        Self::render_tile_blocking(entries, min_x, min_y, max_x, max_y, tile_style, base_style)
+            .await
     }
 
     /// Render every selected GDAL dataset with the native style engine and
@@ -274,11 +276,12 @@ impl PostgresOutDbRasterSource {
         min_y: f64,
         max_x: f64,
         max_y: f64,
-        tile_size: u32,
+        tile_style: TileStyle,
         base_style: EffectiveStyle,
     ) -> MaptileResult<Option<TileResponse>> {
         crate::transport::run_blocking(move || {
             let tile_bounds = [min_x, min_y, max_x, max_y];
+            let tile_size = tile_style.tilesize();
             let mut composite: Option<RgbaImage> = None;
 
             for dataset in &entries {
@@ -326,13 +329,10 @@ impl PostgresOutDbRasterSource {
             };
             let (w, h) = composite.dimensions();
             let raster = crate::raster::image::RasterImage::from_rgba8(composite.as_raw(), w, h)?;
-            let encoded = encode_composite(&raster, &base_style)?;
+            let encoded = encode_composite(&raster, tile_style.format(), &base_style)?;
             Ok(Some(TileResponse {
                 data: encoded,
-                info: TileInfo {
-                    format: TileFormat::from(base_style.format),
-                    encoding: TileEncoding::Internal,
-                },
+                info: rendered_tile_info(&tile_style),
                 last_modified: None,
             }))
         })
@@ -342,12 +342,13 @@ impl PostgresOutDbRasterSource {
 
 fn encode_composite(
     raster: &crate::raster::image::RasterImage,
+    format: AgTileFormat,
     style: &EffectiveStyle,
 ) -> MaptileResult<Bytes> {
-    match style.format {
-        crate::raster::style::RasterOutputFormat::Png => crate::raster::encode::to_png(raster),
-        crate::raster::style::RasterOutputFormat::Webp => crate::raster::encode::to_webp(raster),
-        crate::raster::style::RasterOutputFormat::Jpeg => crate::raster::encode::to_jpeg(
+    match format {
+        AgTileFormat::Png => crate::raster::encode::to_png(raster),
+        AgTileFormat::Webp => crate::raster::encode::to_webp(raster),
+        AgTileFormat::Jpeg => crate::raster::encode::to_jpeg(
             raster,
             style
                 .raster_style()
@@ -479,7 +480,7 @@ mod tests {
         let style = EffectiveStyle::from_raster_style(document).unwrap();
         let raster =
             crate::raster::image::RasterImage::from_rgba8(&[255, 0, 0, 255], 1, 1).unwrap();
-        let encoded = encode_composite(&raster, &style).unwrap();
+        let encoded = encode_composite(&raster, AgTileFormat::Jpeg, &style).unwrap();
         assert_eq!(
             image::guess_format(&encoded).unwrap(),
             image::ImageFormat::Jpeg
