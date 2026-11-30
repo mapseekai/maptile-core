@@ -102,7 +102,7 @@ async fn open_roads(dsn: &str) -> MaptileResult<Arc<CatalogService>> {
         .collect();
     let source = PostgresTableSource::open(pool, config)
         .await?
-        .with_allowed_columns(Arc::new(allowed));
+        .with_allowed_columns(allowed);
 
     let catalog = Arc::new(CatalogService::new(TileCache::new(64, None, None)?));
     let mut update = catalog.catalog().update();

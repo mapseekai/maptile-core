@@ -16,7 +16,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use async_geotiff::crs::Crs;
-use async_geotiff::io::{BlockCache, CacheConfig, CogReader, ReaderConfig, SnapshotPolicy};
+use async_geotiff::io::{BlockCache, CogReader, SnapshotPolicy};
 use async_geotiff::tiler::Tiler;
 use async_geotiff::tms::{TileCoord as AgTileCoord, TileMatrixSet};
 use bytes::Bytes;
@@ -36,14 +36,6 @@ use crate::sources::{
     RasterPointQuery, RasterPointResponse, SourceKind, TileCoord, TileEncoding, TileFormat,
     TileInfo, TileQuery, TileResponse, TileSource, request::validate_source_request,
 };
-
-fn reader_config(source_id: &str, block_cache: &Arc<BlockCache>) -> ReaderConfig {
-    let mut config = ReaderConfig::default();
-    config.source_id = source_id.to_string();
-    config.block_cache = Arc::clone(block_cache);
-    config.snapshot_policy = SnapshotPolicy::RequireValidator;
-    config
-}
 
 /// COG location or object-store handle supplied by the application.
 #[derive(Clone)]
@@ -156,18 +148,18 @@ impl AsyncCogSource {
         let source_id =
             ContentVersion::from_input(&serde_json::to_vec(&(&cfg.content_id, backend_identity))?)
                 .to_hex();
-        let block_cache = cfg
-            .block_cache
-            .clone()
-            .unwrap_or_else(|| Arc::new(BlockCache::new(CacheConfig::default())));
+        let mut builder = CogReader::builder().snapshot_policy(SnapshotPolicy::RequireValidator);
+        if let Some(cache) = cfg.block_cache {
+            builder = builder.block_cache(cache);
+        }
 
         let (reader, snapshot) = match cfg.source {
             CogObjectSource::Http(url) => {
                 let (remote, resolved_id) = RemoteSnapshot::http(&url).await?;
                 let snapshot = Arc::new(remote);
                 let cache_id = format!("{source_id}:{resolved_id}");
-                let reader = CogReader::builder()
-                    .reader_config(reader_config(&cache_id, &block_cache))
+                let reader = builder
+                    .source_id(cache_id)
                     .open_object_store(snapshot.clone(), "")
                     .await;
                 snapshot.check(&cfg.id)?;
@@ -175,8 +167,8 @@ impl AsyncCogSource {
             }
             CogObjectSource::ObjectStore { store, key } => {
                 let snapshot = Arc::new(RemoteSnapshot::new(store));
-                let reader = CogReader::builder()
-                    .reader_config(reader_config(&source_id, &block_cache))
+                let reader = builder
+                    .source_id(source_id)
                     .open_object_store(snapshot.clone(), &key)
                     .await;
                 snapshot.check(&cfg.id)?;
@@ -196,8 +188,8 @@ impl AsyncCogSource {
                     format!("{source_id}:{:?}", snapshot.stamp).as_bytes(),
                 )
                 .to_hex();
-                let result = CogReader::builder()
-                    .reader_config(reader_config(&local_id, &block_cache))
+                let result = builder
+                    .source_id(local_id)
                     .open_object_store(snapshot.store.clone(), "")
                     .await;
                 snapshot.check(&cfg.id).await?;
@@ -357,7 +349,7 @@ impl TileSource for AsyncCogSource {
         }
         let reader = self.reader.clone();
         let query = query.cloned();
-        self.read_raw(async move { coverage::read_coverage(reader, query.as_ref()).await })
+        self.read_raw(async move { coverage::read_coverage(&reader, query).await })
             .await
     }
 

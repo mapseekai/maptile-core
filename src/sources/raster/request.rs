@@ -11,14 +11,14 @@ use async_geotiff::{
     error::{AgError, AgResult},
     request::{DEFAULT_MAX_IN_FLIGHT_REQUESTS, RequestLimiter},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::control::{SourceReadLease, cleanup_runtime};
 use crate::error::{MaptileError, MaptileResult};
 use crate::transport::SOURCE_READ_LEASE;
 
-static REQUESTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static REQUESTS: OnceLock<Semaphore> = OnceLock::new();
 
 /// Configure the process-wide request budget shared by `async-geotiff` COG and
 /// mosaic tile/point/coverage reads. Call once at startup before issuing reads.
@@ -37,7 +37,7 @@ tokio::task_local! {
 }
 
 pub(super) struct ActiveRasterRequest {
-    _permit: OwnedSemaphorePermit,
+    _permit: SemaphorePermit<'static>,
     lease: Option<Arc<SourceReadLease>>,
     raw_state: Option<AtomicU8>,
 }
@@ -49,9 +49,8 @@ const UNJOINED_DECODE: u8 = 4;
 impl ActiveRasterRequest {
     fn admit(raw: bool) -> MaptileResult<Arc<Self>> {
         let permit = REQUESTS
-            .get_or_init(|| Arc::new(Semaphore::new(DEFAULT_MAX_IN_FLIGHT_REQUESTS)))
-            .clone()
-            .try_acquire_owned()
+            .get_or_init(|| Semaphore::new(DEFAULT_MAX_IN_FLIGHT_REQUESTS))
+            .try_acquire()
             .map_err(|_| MaptileError::CapacityExhausted)?;
         Ok(Arc::new(Self {
             _permit: permit,
@@ -61,12 +60,16 @@ impl ActiveRasterRequest {
     }
 
     pub(super) fn object_read() -> Option<Arc<Self>> {
-        let active = ACTIVE_RASTER_REQUEST.try_with(Arc::clone).ok()?;
-        let previous = active
-            .raw_state
-            .as_ref()?
-            .fetch_or(READING_OBJECT, Ordering::Relaxed);
-        (previous & RECEIVED_BYTES == 0).then_some(active)
+        ACTIVE_RASTER_REQUEST
+            .try_with(|active| {
+                let previous = active
+                    .raw_state
+                    .as_ref()?
+                    .fetch_or(READING_OBJECT, Ordering::Relaxed);
+                (previous & RECEIVED_BYTES == 0).then(|| Arc::clone(active))
+            })
+            .ok()
+            .flatten()
     }
 
     pub(super) fn received_bytes(&self) {

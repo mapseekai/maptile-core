@@ -15,7 +15,7 @@ pub(super) struct SpatialQuery {
     pub(super) sql: Arc<str>,
     pub(super) bounds_sql: Arc<str>,
     filter_at: usize,
-    projected: Arc<str>,
+    projected: Box<str>,
 }
 
 pub(super) struct BoundTileQuery {

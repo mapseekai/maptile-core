@@ -104,7 +104,7 @@ struct Entry {
     run: u32,
 }
 
-fn parse_directory(mut input: &[u8]) -> MaptileResult<Arc<[Entry]>> {
+fn parse_directory(mut input: &[u8]) -> MaptileResult<Vec<Entry>> {
     fn varint(input: &mut &[u8]) -> MaptileResult<u64> {
         prost::encoding::decode_varint(input).map_err(MaptileError::backend)
     }
@@ -150,7 +150,7 @@ fn parse_directory(mut input: &[u8]) -> MaptileResult<Arc<[Entry]>> {
                 .ok_or_else(invalid)?,
         );
     }
-    Ok(entries.into())
+    Ok(entries)
 }
 
 pub(super) struct Reader<B> {
@@ -161,7 +161,7 @@ pub(super) struct Reader<B> {
     metadata: Range,
     leaves: Range,
     tiles: Range,
-    root: Arc<[Entry]>,
+    root: Box<[Entry]>,
     directories: PmtDirectoryCache,
 }
 
@@ -258,7 +258,7 @@ impl<B: AsyncBackend + Send + Sync> Reader<B> {
             metadata,
             leaves,
             tiles,
-            root,
+            root: root.into_boxed_slice(),
             directories,
         })
     }
@@ -289,6 +289,7 @@ impl<B: AsyncBackend + Send + Sync> Reader<B> {
                 let encoding = pmt_compression_to_encoding(self.header.internal_compression())?;
                 run_blocking(move || {
                     parse_directory(&decode_with_limit(&raw, encoding, MAX_INDEX_BYTES)?)
+                        .map(Arc::from)
                 })
                 .await
             })
@@ -307,10 +308,13 @@ impl<B: AsyncBackend + Send + Sync> Reader<B> {
     pub(super) async fn get_tile(&self, id: impl Into<TileId>) -> MaptileResult<Option<Bytes>> {
         let id = id.into().value();
         tokio::time::timeout(IO_TIMEOUT, async {
-            let mut directory = self.root.clone();
-            for depth in 0..=MAX_LEAF_DEPTH {
+            let lookup = |directory: &[Entry]| {
                 let end = directory.partition_point(|entry| entry.id <= id);
-                let Some(entry) = end.checked_sub(1).map(|i| directory[i]) else {
+                end.checked_sub(1).map(|i| directory[i])
+            };
+            let mut next = lookup(&self.root);
+            for depth in 0..=MAX_LEAF_DEPTH {
+                let Some(entry) = next else {
                     return Ok(None);
                 };
                 if entry.run != 0 {
@@ -323,7 +327,7 @@ impl<B: AsyncBackend + Send + Sync> Reader<B> {
                 if depth == MAX_LEAF_DEPTH {
                     break;
                 }
-                directory = self.leaf(entry).await?;
+                next = lookup(self.leaf(entry).await?.as_ref());
             }
             Err(MaptileError::InvalidMetadata(
                 "PMTiles leaf directory depth exceeded".into(),
@@ -334,11 +338,12 @@ impl<B: AsyncBackend + Send + Sync> Reader<B> {
     }
 
     pub(super) async fn sample_tile(&self) -> MaptileResult<Bytes> {
-        let mut stack = vec![(self.root.clone(), 0)];
+        let mut stack = vec![(None::<Arc<[Entry]>>, 0)];
         for _ in 0..MAX_SAMPLE_READS {
-            let Some((directory, next)) = stack.last_mut() else {
+            let Some((leaf, next)) = stack.last_mut() else {
                 break;
             };
+            let directory = leaf.as_deref().unwrap_or(&self.root);
             let Some(entry) = directory.get(*next).copied() else {
                 stack.pop();
                 continue;
@@ -350,7 +355,7 @@ impl<B: AsyncBackend + Send + Sync> Reader<B> {
                     return Ok(bytes);
                 }
             } else if stack.len() <= MAX_LEAF_DEPTH {
-                stack.push((self.leaf(entry).await?, 0));
+                stack.push((Some(self.leaf(entry).await?), 0));
             }
         }
         Err(MaptileError::InvalidMetadata(

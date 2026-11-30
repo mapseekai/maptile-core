@@ -10,7 +10,7 @@
 //! SQL for that request. With a durable edit revision, [`crate::control::CatalogService`]
 //! can cache tiles and coalesce concurrent misses for that revision.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -109,7 +109,7 @@ pub struct PostgresTableSource {
     batch_sql: TileSql,
     /// Columns that CQL2 filters may reference. Callers populate this set
     /// through [`Self::with_allowed_columns`] before sharing the source.
-    allowed_columns: Arc<std::collections::HashSet<String>>,
+    allowed_columns: Arc<HashSet<String>>,
     info_meta: TileInfo,
     definition_version: crate::cache::ContentVersion,
     content_version: crate::cache::ContentVersion,
@@ -183,7 +183,7 @@ impl PostgresTableSource {
             batch_query,
             single_sql,
             batch_sql,
-            allowed_columns: Arc::new(std::collections::HashSet::new()),
+            allowed_columns: Arc::new(HashSet::new()),
             info_meta,
             definition_version,
             content_version: crate::cache::ContentVersion::new_generation(),
@@ -193,7 +193,7 @@ impl PostgresTableSource {
     fn filter_sql(&self, query: Option<&TileQuery<'_>>) -> MaptileResult<String> {
         let sql = match query.and_then(|q| q.filter) {
             Some(expr) => {
-                let allowed: std::collections::HashSet<&str> =
+                let allowed: HashSet<&str> =
                     self.allowed_columns.iter().map(String::as_str).collect();
                 // Preserve the structured FilterError so the calling
                 // application can classify the request failure.
@@ -221,8 +221,8 @@ impl PostgresTableSource {
     /// Populate the allowlist with the database columns the application exposes
     /// for filtering. Each property in a filter must occur in this set.
     #[must_use]
-    pub fn with_allowed_columns(mut self, allowed: Arc<std::collections::HashSet<String>>) -> Self {
-        self.allowed_columns = allowed;
+    pub fn with_allowed_columns(mut self, allowed: HashSet<String>) -> Self {
+        self.allowed_columns = Arc::new(allowed);
         self
     }
 

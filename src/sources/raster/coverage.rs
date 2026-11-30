@@ -2,14 +2,16 @@
 use crate::error::{MaptileError, MaptileResult};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, OnceLock};
+#[cfg(feature = "raster")]
+use std::sync::Arc;
+use std::sync::OnceLock;
 use tokio::sync::Semaphore;
 
 pub const MAX_COVERAGE_PIXELS: u64 = 4_194_304;
 pub const MAX_COVERAGE_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_COVERAGE_CONCURRENCY: usize = 2;
 
-static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static SLOTS: OnceLock<Semaphore> = OnceLock::new();
 
 /// Configure the process-wide concurrency budget shared by coverage reads.
 /// Call once at startup before reading coverage; defaults to [`DEFAULT_COVERAGE_CONCURRENCY`].
@@ -99,14 +101,13 @@ pub(crate) fn supports_coverage(reader: &async_geotiff::io::CogReader) -> bool {
 
 #[cfg(feature = "raster")]
 pub(crate) async fn read_coverage(
-    reader: Arc<async_geotiff::io::CogReader>,
-    query: Option<&CoverageQuery>,
+    reader: &async_geotiff::io::CogReader,
+    query: Option<CoverageQuery>,
 ) -> MaptileResult<CoverageResponse> {
     use async_geotiff::{bounds::Bbox, pixel::PixelData};
     let permit = SLOTS
-        .get_or_init(|| Arc::new(Semaphore::new(DEFAULT_COVERAGE_CONCURRENCY)))
-        .clone()
-        .try_acquire_owned()
+        .get_or_init(|| Semaphore::new(DEFAULT_COVERAGE_CONCURRENCY))
+        .try_acquire()
         .map_err(|_| MaptileError::CapacityExhausted)?;
     let (width, height) = reader.level_dimensions(0).map_err(MaptileError::backend)?;
     let tr = reader.transform();
@@ -201,7 +202,6 @@ pub(crate) async fn read_coverage(
         .await
         .map_err(super::request::mark_reader_error)
         .map_err(MaptileError::backend)?;
-    let query = query.clone();
     let scales = reader
         .band_scale_offset()
         .iter()

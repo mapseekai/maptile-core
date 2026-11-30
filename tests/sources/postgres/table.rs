@@ -246,7 +246,7 @@ async fn batch_coordinates_are_not_shadowed_by_source_identifiers() {
         let source = PostgresTableSource::open(pool, config)
             .await
             .unwrap()
-            .with_allowed_columns(Arc::new(std::collections::HashSet::from([property.into()])));
+            .with_allowed_columns(std::collections::HashSet::from([property.into()]));
         let coords = [
             TileCoord {
                 z: 8,
@@ -395,7 +395,7 @@ async fn batch_preserves_projected_properties_feature_ids_and_filter_validation(
     let source = PostgresTableSource::open(make_pool(&dsn).await, config)
         .await
         .unwrap()
-        .with_allowed_columns(Arc::new(std::collections::HashSet::from(["name".into()])));
+        .with_allowed_columns(std::collections::HashSet::from(["name".into()]));
     let coords = [
         TileCoord {
             z: 8,
@@ -459,7 +459,7 @@ async fn extent_and_explicit_minzoom_apply_to_single_and_batch_sql() {
     let source = PostgresTableSource::open(pool, config)
         .await
         .unwrap()
-        .with_allowed_columns(Arc::new(["name".into()].into_iter().collect()));
+        .with_allowed_columns(std::collections::HashSet::from(["name".into()]));
     assert_eq!(source.tilejson().minzoom, Some(1));
     assert!(source.table_info().derived_min_zoom.unwrap() > 1);
     let filter = parse_cql2("name = 'b'").unwrap();
@@ -1459,7 +1459,7 @@ async fn buffered_boundary_point_survives_single_batch_and_filtered_reads() {
         let source = PostgresTableSource::open(pool.clone(), config.clone())
             .await
             .unwrap()
-            .with_allowed_columns(Arc::new(["id".to_owned()].into_iter().collect()));
+            .with_allowed_columns(std::collections::HashSet::from(["id".into()]));
         assert_eq!(source.table_info().derived_min_zoom, Some(0));
         for query in [
             None,

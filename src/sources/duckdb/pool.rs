@@ -101,7 +101,7 @@ impl Request {
 
 impl Drop for Request {
     fn drop(&mut self) {
-        drop(FinishQuery(self.control.clone()));
+        drop(FinishQuery(&self.control));
         drop(self.file_lease.take());
         drop(self.snapshot_file.take());
         drop(self.extra_lease.take());

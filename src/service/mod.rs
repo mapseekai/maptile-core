@@ -77,7 +77,7 @@ pub struct ValidatedTileRequest<'a> {
     request: TileRequest<'a>,
     mode: ReadMode,
     generation: u64,
-    entry: &'a Arc<CatalogEntry>,
+    entry: &'a CatalogEntry,
 }
 
 impl std::fmt::Debug for ValidatedTileRequest<'_> {
@@ -126,7 +126,7 @@ pub trait TileLayer: Send + Sync + 'static {
 
 /// One use of the remaining layers with the same admitted request.
 pub struct TileService<'a> {
-    layers: &'a [Arc<dyn TileLayer>],
+    layers: &'a [Box<dyn TileLayer>],
     engine: &'a CatalogService,
     request: &'a ValidatedTileRequest<'a>,
     checked: &'a OnceLock<TileResponse>,
@@ -173,7 +173,7 @@ impl TileService<'_> {
 #[derive(Clone)]
 pub struct TileStack {
     engine: Arc<CatalogService>,
-    layers: Arc<[Arc<dyn TileLayer>]>,
+    layers: Arc<[Box<dyn TileLayer>]>,
 }
 
 impl std::fmt::Debug for TileStack {
@@ -188,7 +188,7 @@ impl std::fmt::Debug for TileStack {
 /// Builder for configuring ordered [`TileLayer`] middleware on a [`TileStack`].
 pub struct TileStackBuilder {
     engine: Arc<CatalogService>,
-    layers: Vec<Arc<dyn TileLayer>>,
+    layers: Vec<Box<dyn TileLayer>>,
 }
 
 impl std::fmt::Debug for TileStackBuilder {
@@ -203,7 +203,7 @@ impl std::fmt::Debug for TileStackBuilder {
 impl TileStackBuilder {
     /// Append a middleware layer executed after previously registered layers.
     pub fn layer(mut self, layer: impl TileLayer) -> Self {
-        self.layers.push(Arc::new(layer));
+        self.layers.push(Box::new(layer));
         self
     }
 
@@ -263,7 +263,7 @@ impl TileStack {
     async fn dispatch(
         &self,
         generation: u64,
-        entry: &Arc<CatalogEntry>,
+        entry: &CatalogEntry,
         request: TileRequest<'_>,
         mode: ReadMode,
     ) -> MaptileResult<TileOutcome> {
@@ -324,7 +324,7 @@ impl TileStack {
             ));
         }
         let entry = self.raster_entry(target)?;
-        if let CatalogEntry::Source(slot) = entry.as_ref()
+        if let CatalogEntry::Source(slot) = &entry
             && slot.descriptor().capabilities.raster_point
         {
             return bounded(target, &entry, slot.point(query)).await;
@@ -348,7 +348,7 @@ impl TileStack {
             query.validate()?;
         }
         let entry = self.raster_entry(target)?;
-        if let CatalogEntry::Source(slot) = entry.as_ref()
+        if let CatalogEntry::Source(slot) = &entry
             && slot.descriptor().capabilities.raster_coverage
         {
             let coverage = bounded(target, &entry, slot.coverage(query)).await?;
@@ -362,7 +362,7 @@ impl TileStack {
         Err(MaptileError::Unsupported("raster coverage".into()))
     }
 
-    fn raster_entry(&self, target: ReadTarget<'_>) -> MaptileResult<Arc<CatalogEntry>> {
+    fn raster_entry(&self, target: ReadTarget<'_>) -> MaptileResult<CatalogEntry> {
         if target.query.is_some() {
             return Err(MaptileError::Unsupported(
                 "tile options on a raw raster query".into(),

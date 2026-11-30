@@ -437,7 +437,7 @@ async fn batch_sql_admission_survives_a_controlled_cancellation_storm() {
     let table = PostgresTableSource::open(pool.clone(), config)
         .await
         .unwrap()
-        .with_allowed_columns(Arc::new(std::collections::HashSet::from(["id".into()])));
+        .with_allowed_columns(std::collections::HashSet::from(["id".into()]));
     let function = PostgresFunctionSource::open(
         pool,
         PostgresFunctionConfig {

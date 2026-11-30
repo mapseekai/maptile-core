@@ -10,7 +10,6 @@ use crate::render::types::{RenderRequest, RenderedImage};
 use std::any::Any;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 /// Pool configuration.
@@ -177,10 +176,9 @@ fn spawn_worker_group<B, F>(
 ) -> MaptileResult<WorkerGroup<B::Output>>
 where
     B: RenderBackend,
-    F: Fn(usize) -> B + Send + Sync + 'static,
+    F: Fn(usize) -> B + Clone + Send + 'static,
 {
     let (sender, receiver) = flume::bounded(queue_capacity);
-    let backend_factory = Arc::new(backend_factory);
     let mut handles = Vec::with_capacity(worker_count);
 
     for index in 0..worker_count {
