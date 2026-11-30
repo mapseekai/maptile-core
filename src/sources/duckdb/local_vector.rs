@@ -260,7 +260,7 @@ pub async fn import_to_geoparquet(
     let control = QueryControl::pending();
     let _cancel = control.watch(deadline);
     let task = tokio::task::spawn_blocking(move || {
-        let _finish = FinishQuery(control.clone());
+        let _finish = FinishQuery(&control);
         import_staged(&input, &output, &options, &control)
     });
     let staged = tokio::time::timeout_at(deadline, task)
@@ -432,7 +432,7 @@ fn copy_bounded(
     reader: &mut impl Read,
     output: &Path,
     limit: u64,
-    control: &Arc<QueryControl>,
+    control: &QueryControl,
 ) -> MaptileResult<u64> {
     let mut writer = File::options()
         .write(true)

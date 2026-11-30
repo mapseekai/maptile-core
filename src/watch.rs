@@ -185,7 +185,7 @@ pub struct SourceWatcher {
     watcher: Option<Box<dyn notify::Watcher + Send + 'static>>,
     debouncer: Arc<Debouncer>,
     flusher: Option<std::thread::JoinHandle<()>>,
-    rx: Arc<Mutex<Option<mpsc::Receiver<WatchEvent>>>>,
+    rx: Mutex<Option<mpsc::Receiver<WatchEvent>>>,
     root: PathBuf,
 }
 
@@ -256,7 +256,7 @@ impl SourceWatcher {
             watcher: Some(Box::new(watcher)),
             debouncer,
             flusher: Some(flusher),
-            rx: Arc::new(Mutex::new(Some(rx))),
+            rx: Mutex::new(Some(rx)),
             root,
         })
     }

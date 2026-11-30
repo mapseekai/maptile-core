@@ -527,12 +527,12 @@ async fn cancelled_query_retains_then_releases_its_file_lease() {
     let fixture = fixture_points(&[(10.0, 60.0)], true);
     let mut source = GeometrySource::open(&fixture.config()).unwrap();
     source.query.sql = "SELECT NULL::BLOB, sum(i)::BIGINT FROM range(1000000000) t(i) WHERE i % ($z::INTEGER + 2) = $x::INTEGER AND i > $y::INTEGER".into();
-    let pool = source.pool.clone();
+    let slots = source.pool.slots.clone();
     let dropped = Arc::new(AtomicUsize::new(0));
     let lease = Arc::new(Lease(dropped.clone()));
     let task = tokio::spawn(async move { source.read_tile(TILE, Some(lease), None).await });
     tokio::time::timeout(Duration::from_secs(1), async {
-        while pool.slots.available_permits() == 2 {
+        while slots.available_permits() == 2 {
             tokio::task::yield_now().await;
         }
     })
@@ -541,7 +541,7 @@ async fn cancelled_query_retains_then_releases_its_file_lease() {
     task.abort();
     let _ = task.await;
     tokio::time::timeout(Duration::from_secs(2), async {
-        while dropped.load(Ordering::SeqCst) == 0 || pool.slots.available_permits() != 2 {
+        while dropped.load(Ordering::SeqCst) == 0 || slots.available_permits() != 2 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -602,7 +602,7 @@ async fn http_range_open_tile_and_close_do_not_materialize_the_object() {
     let running = QueryControl::pending();
     let cancellation = running.watch(deadline);
     let source = tokio::task::spawn_blocking(move || {
-        let _completion = FinishQuery(running.clone());
+        let _completion = FinishQuery(&running);
         GeometrySource::open_remote(&cfg, Arc::new(remote), &running, None)
     })
     .await
@@ -932,7 +932,7 @@ async fn close_interrupts_active_queries_and_rejects_waiters() {
 async fn remote_open_error_detaches_before_outer_completion() {
     let http = TestHttp::start(b"not a parquet file".to_vec()).await;
     let running = QueryControl::pending();
-    let _completion = FinishQuery(running.clone());
+    let _completion = FinishQuery(&running);
     let remote = RemoteLocation::http(&http.url, BTreeMap::new()).unwrap();
     let cfg = GeoParquetSourceConfig {
         geometry_column: Some("geom".into()),
@@ -963,7 +963,7 @@ async fn remote_open_cancellation_interrupts_active_io_and_preserves_reason() {
     let worker = tokio::task::spawn_blocking({
         let running = running.clone();
         move || {
-            let _completion = FinishQuery(running.clone());
+            let _completion = FinishQuery(&running);
             let result = GeometrySource::open_remote(&config, Arc::new(remote), &running, None);
             running.assert_detached();
             result

@@ -39,6 +39,7 @@ pub(super) fn validate_id(id: &str) -> MaptileResult<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) enum CatalogEntry {
     Source(Arc<SourceSlot>),
     Composite(Arc<CompiledComposite>),
@@ -91,7 +92,7 @@ pub struct CatalogSnapshot {
     owner: Arc<()>,
     stopping: CancellationToken,
     generation: u64,
-    entries: HashMap<SourceId, Arc<CatalogEntry>>,
+    entries: HashMap<SourceId, CatalogEntry>,
     sources: HashMap<SourceId, Arc<SourceSlot>>,
     declarations: Vec<CompositeDeclaration>,
     bindings: HashMap<SourceId, Binding>,
@@ -124,11 +125,7 @@ impl CatalogSnapshot {
     pub fn descriptors(&self) -> impl Iterator<Item = &SourceDescriptor> {
         self.entries.values().map(|e| e.descriptor())
     }
-    pub(crate) fn entry(
-        &self,
-        id: &str,
-        limits: CompositeLimits,
-    ) -> MaptileResult<Arc<CatalogEntry>> {
+    pub(crate) fn entry(&self, id: &str, limits: CompositeLimits) -> MaptileResult<CatalogEntry> {
         if self.stopping.is_cancelled() {
             return Err(MaptileError::Cancelled);
         }
@@ -145,35 +142,37 @@ impl CatalogSnapshot {
                     "invalid temporary composite membership".into(),
                 ));
             }
-            if !self.entries.contains_key(member) {
+            let Some((key, _)) = self.entries.get_key_value(member) else {
                 return Err(MaptileError::SourceNotFound(member.into()));
-            }
-            members.push(Arc::<str>::from(member));
+            };
+            members.push(key.clone());
         }
-        let id: SourceId = members.join(",").into();
-        let mut needed = Vec::new();
-        let mut visited = HashSet::new();
-        let mut pending = members.clone();
-        while let Some(member) = pending.pop() {
-            if !visited.insert(member.clone()) {
-                continue;
-            }
-            if let Some(decl) = self.declarations.iter().find(|d| d.id == member) {
-                pending.extend(decl.members.iter().cloned());
-                needed.push(decl.clone());
-            }
-        }
-        needed.push(CompositeDeclaration {
-            id: id.clone(),
+        let temporary = CompositeDeclaration {
+            id: members.join(",").into(),
             members,
             lazy: false,
             duplicate_layer: DuplicateLayer::Error,
             failure_policy: MemberFailurePolicy::FailFast,
-        });
-        let mut compiled = compile_graph(&self.sources, &needed, limits)?;
-        Ok(Arc::new(CatalogEntry::Composite(
-            compiled.remove(&id).expect("compiled requested composite"),
-        )))
+        };
+        let mut needed = Vec::new();
+        let mut visited = HashSet::new();
+        let mut pending: Vec<&str> = temporary.members.iter().map(AsRef::as_ref).collect();
+        while let Some(member) = pending.pop() {
+            if !visited.insert(member) {
+                continue;
+            }
+            if let Some(decl) = self.declarations.iter().find(|d| d.id.as_ref() == member) {
+                pending.extend(decl.members.iter().map(AsRef::as_ref));
+                needed.push(decl);
+            }
+        }
+        needed.push(&temporary);
+        let mut compiled = compile_graph(&self.sources, needed, limits)?;
+        Ok(CatalogEntry::Composite(
+            compiled
+                .remove(temporary.id.as_ref())
+                .expect("compiled requested composite"),
+        ))
     }
 }
 
@@ -353,12 +352,12 @@ impl SourceCatalog {
         let mut entries: HashMap<_, _> = update
             .sources
             .iter()
-            .map(|(id, slot)| (id.clone(), Arc::new(CatalogEntry::Source(slot.clone()))))
+            .map(|(id, slot)| (id.clone(), CatalogEntry::Source(slot.clone())))
             .collect();
         entries.extend(
             composites
                 .into_iter()
-                .map(|(id, c)| (id, Arc::new(CatalogEntry::Composite(c)))),
+                .map(|(id, c)| (id, CatalogEntry::Composite(c))),
         );
         let generation = update
             .base

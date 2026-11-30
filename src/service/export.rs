@@ -1,7 +1,5 @@
 //! Batched tile reads and cursor-based export sessions.
 
-use std::sync::Arc;
-
 use super::{
     ReadMode, ReadTarget, TileStack, ValidatedTileRequest, bounded,
     engine::{check_output, render_identity},
@@ -136,7 +134,7 @@ pub struct ExportSession<'a> {
     mode: ReadMode,
     target: ReadTarget<'a>,
     generation: u64,
-    entry: Arc<CatalogEntry>,
+    entry: CatalogEntry,
 }
 
 impl ExportSession<'_> {
@@ -164,7 +162,7 @@ impl ExportSession<'_> {
     async fn read_page_inner(&self, coords: &[TileCoord]) -> MaptileResult<BatchPage> {
         validate_tile_request(coords, self.target.query)?;
         if self.stack.layers.is_empty()
-            && let CatalogEntry::Source(slot) = self.entry.as_ref()
+            && let CatalogEntry::Source(slot) = &self.entry
             && slot.descriptor().capabilities.batch
             && let Some(rows) = slot.read_batch(coords, self.target.query).await?
         {

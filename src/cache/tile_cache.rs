@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio::sync::OnceCell;
 
 use super::{ContentVersion, StyleHash};
+use crate::core::SourceId;
 use crate::error::{MaptileError, MaptileResult};
 use crate::sources::TileResponse;
 use crate::transport::{self, MAX_DECODED_TILE_BYTES};
@@ -34,7 +35,7 @@ impl TileCacheKey {
     /// Construct a hot-cache key from the full authoritative render identity.
     #[must_use]
     pub fn new(
-        source_id: Arc<str>,
+        source_id: impl Into<SourceId>,
         content_version: ContentVersion,
         z: u8,
         x: u32,
@@ -42,7 +43,7 @@ impl TileCacheKey {
         style: StyleHash,
     ) -> Self {
         Self {
-            source_id,
+            source_id: source_id.into(),
             content_version,
             z,
             x,
@@ -269,7 +270,7 @@ mod tests {
     #[test]
     fn content_version_changes_hot_cache_identity() {
         let first = TileCacheKey::new(
-            Arc::from("src"),
+            "src",
             ContentVersion::from_input(b"version-a"),
             5,
             6,
@@ -277,7 +278,7 @@ mod tests {
             StyleHash::NONE,
         );
         let second = TileCacheKey::new(
-            Arc::from("src"),
+            "src",
             ContentVersion::from_input(b"version-b"),
             5,
             6,
@@ -322,7 +323,7 @@ mod tests {
         let mut tile = make_tile(0);
         tile.data = backing.slice(0..2);
         let key = TileCacheKey::new(
-            "slice".into(),
+            "slice",
             ContentVersion::from_input(b"test"),
             0,
             0,
@@ -347,7 +348,7 @@ mod tests {
         let cache = TileCache::new(1, None, None).unwrap();
         for x in 0..10_000 {
             let key = TileCacheKey::new(
-                "empty".into(),
+                "empty",
                 ContentVersion::from_input(b"test"),
                 14,
                 x,
@@ -671,22 +672,10 @@ mod tests {
             0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ]);
-        let first_key = TileCacheKey::new(
-            Arc::from("src"),
-            ContentVersion::from_input(b"test"),
-            5,
-            6,
-            7,
-            first,
-        );
-        let second_key = TileCacheKey::new(
-            Arc::from("src"),
-            ContentVersion::from_input(b"test"),
-            5,
-            6,
-            7,
-            second,
-        );
+        let first_key =
+            TileCacheKey::new("src", ContentVersion::from_input(b"test"), 5, 6, 7, first);
+        let second_key =
+            TileCacheKey::new("src", ContentVersion::from_input(b"test"), 5, 6, 7, second);
         assert_eq!(first_key.style_hash, first);
         assert_eq!(second_key.style_hash, second);
         assert_ne!(first_key, second_key);

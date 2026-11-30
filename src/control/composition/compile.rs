@@ -14,9 +14,9 @@ use crate::{
     transport,
 };
 
-pub(in crate::control) fn compile_graph(
+pub(in crate::control) fn compile_graph<'decl>(
     sources: &HashMap<Arc<str>, Arc<SourceSlot>>,
-    declarations: &[CompositeDeclaration],
+    declarations: impl IntoIterator<Item = &'decl CompositeDeclaration>,
     limits: CompositeLimits,
 ) -> MaptileResult<HashMap<Arc<str>, Arc<CompiledComposite>>> {
     limits.validate()?;
@@ -25,7 +25,7 @@ pub(in crate::control) fn compile_graph(
         for member in &decl.members {
             validate_id(member)?;
         }
-        if sources.contains_key(&decl.id) || defs.insert(decl.id.clone(), decl).is_some() {
+        if sources.contains_key(decl.id.as_ref()) || defs.insert(decl.id.as_ref(), decl).is_some() {
             return Err(MaptileError::Config(format!(
                 "duplicate or empty composite id {}",
                 decl.id
@@ -38,11 +38,11 @@ pub(in crate::control) fn compile_graph(
             )));
         }
     }
-    fn check(
-        id: &Arc<str>,
-        defs: &HashMap<Arc<str>, &CompositeDeclaration>,
-        active: &mut HashSet<Arc<str>>,
-        done: &mut HashMap<Arc<str>, usize>,
+    fn check<'decl>(
+        id: &'decl str,
+        defs: &HashMap<&'decl str, &'decl CompositeDeclaration>,
+        active: &mut HashSet<&'decl str>,
+        done: &mut HashMap<&'decl str, usize>,
         depth_now: usize,
         limit: usize,
     ) -> MaptileResult<usize> {
@@ -59,9 +59,10 @@ pub(in crate::control) fn compile_graph(
             return Ok(*depth);
         }
         if let Some(decl) = defs.get(id) {
-            active.insert(id.clone());
+            active.insert(id);
             let mut depth = 1;
             for child in &decl.members {
+                let child = child.as_ref();
                 if defs.contains_key(child) {
                     depth = depth.max(1 + check(child, defs, active, done, depth_now + 1, limit)?);
                 }
@@ -70,7 +71,7 @@ pub(in crate::control) fn compile_graph(
             if depth > limit {
                 return Err(MaptileError::Config("composite graph too deep".into()));
             }
-            done.insert(id.clone(), depth);
+            done.insert(id, depth);
             return Ok(depth);
         }
         Ok(0)
@@ -87,32 +88,40 @@ pub(in crate::control) fn compile_graph(
         )?;
     }
     let mut built = HashMap::new();
-    for id in defs.keys() {
-        build_node(id, sources, &defs, &mut built, limits)?;
+    for &decl in defs.values() {
+        if !built.contains_key(decl.id.as_ref()) {
+            let node = build_node(decl, sources, &defs, &mut built, limits)?;
+            built.insert(decl.id.clone(), node);
+        }
     }
     Ok(built)
 }
 
 fn build_node(
-    id: &Arc<str>,
+    decl: &CompositeDeclaration,
     sources: &HashMap<Arc<str>, Arc<SourceSlot>>,
-    defs: &HashMap<Arc<str>, &CompositeDeclaration>,
+    defs: &HashMap<&str, &CompositeDeclaration>,
     built: &mut HashMap<Arc<str>, Arc<CompiledComposite>>,
     limits: CompositeLimits,
 ) -> MaptileResult<Arc<CompiledComposite>> {
-    if let Some(node) = built.get(id) {
-        return Ok(node.clone());
-    }
-    let decl = defs[id];
+    let id = &decl.id;
     let mut members = Vec::new();
     let mut leaves = Vec::new();
     let mut leaf_ids = HashSet::new();
     for member_id in &decl.members {
+        let member_id = member_id.as_ref();
         let member = if let Some(slot) = sources.get(member_id) {
             Some(Member::Source(slot.clone()))
-        } else if defs.contains_key(member_id) {
-            let node = build_node(member_id, sources, defs, built, limits)?;
-            (node.composer.is_some()).then_some(Member::Composite(node))
+        } else if let Some(child) = defs.get(member_id) {
+            let node = if let Some(node) = built.get(member_id) {
+                node
+            } else {
+                let node = build_node(child, sources, defs, built, limits)?;
+                built.entry(child.id.clone()).insert_entry(node).into_mut()
+            };
+            node.composer
+                .is_some()
+                .then(|| Member::Composite(node.clone()))
         } else {
             None
         };
@@ -137,9 +146,9 @@ fn build_node(
                 "member {member_id} lacks strict MVT declarations"
             )));
         }
-        let children: Vec<_> = match &member {
-            Member::Source(slot) => vec![slot.clone()],
-            Member::Composite(node) => node.leaves.to_vec(),
+        let children = match &member {
+            Member::Source(slot) => std::slice::from_ref(slot),
+            Member::Composite(node) => &node.leaves,
         };
         for child in children {
             if !leaf_ids.insert(child.descriptor().id.clone()) {
@@ -148,7 +157,7 @@ fn build_node(
                     child.descriptor().id
                 )));
             }
-            leaves.push(child);
+            leaves.push(child.clone());
             if leaves.len() > limits.max_leaves {
                 return Err(MaptileError::Config(format!("too many leaves in {id}")));
             }
@@ -263,13 +272,11 @@ fn build_node(
         cache_zoom: zoom,
         capabilities: caps,
     };
-    let node = Arc::new(CompiledComposite {
+    Ok(Arc::new(CompiledComposite {
         descriptor,
         leaves: leaves.into_boxed_slice(),
         members: members.into_boxed_slice(),
         composer,
         policy: decl.failure_policy,
-    });
-    built.insert(id.clone(), node.clone());
-    Ok(node)
+    }))
 }

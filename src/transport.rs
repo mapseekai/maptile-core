@@ -22,7 +22,7 @@ use crate::sources::TileResponse;
 /// Maximum decoded tile payload retained by the transport layer.
 pub const MAX_DECODED_TILE_BYTES: usize = 16 * 1024 * 1024;
 
-static BLOCKING_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static BLOCKING_SLOTS: OnceLock<Semaphore> = OnceLock::new();
 
 tokio::task_local! {
     pub(crate) static SOURCE_READ_LEASE: Arc<crate::control::SourceReadLease>;
@@ -47,7 +47,7 @@ pub fn configure_blocking_concurrency(limit: usize) -> MaptileResult<()> {
 }
 
 pub(crate) fn configure_semaphore(
-    slot: &OnceLock<Arc<Semaphore>>,
+    slot: &OnceLock<Semaphore>,
     limit: usize,
     name: &str,
 ) -> MaptileResult<()> {
@@ -57,7 +57,7 @@ pub(crate) fn configure_semaphore(
             Semaphore::MAX_PERMITS
         )));
     }
-    slot.set(Arc::new(Semaphore::new(limit))).map_err(|_| {
+    slot.set(Semaphore::new(limit)).map_err(|_| {
         MaptileError::Config(format!(
             "{name} is already initialized; configure it before first use"
         ))
@@ -132,12 +132,9 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
 ) -> MaptileResult<T> {
     let slots = BLOCKING_SLOTS.get_or_init(|| {
         let parallelism = std::thread::available_parallelism().map_or(1, usize::from);
-        Arc::new(Semaphore::new(parallelism.clamp(1, 16)))
+        Semaphore::new(parallelism.clamp(1, 16))
     });
-    let permit = Arc::clone(slots)
-        .acquire_owned()
-        .await
-        .map_err(MaptileError::backend)?;
+    let permit = slots.acquire().await.map_err(MaptileError::backend)?;
     spawn_blocking(move || {
         let _permit = permit;
         work()
@@ -395,11 +392,7 @@ mod tests {
             assert!(first.await.unwrap_err().is_cancelled());
             let slots = BLOCKING_SLOTS.get().unwrap();
             assert_eq!(slots.available_permits(), limit - 1);
-            let remaining = slots
-                .clone()
-                .acquire_many_owned((limit - 1) as u32)
-                .await
-                .unwrap();
+            let remaining = slots.acquire_many((limit - 1) as u32).await.unwrap();
             let second = run_blocking(|| Ok(42));
             tokio::pin!(second);
             assert!(futures_util::poll!(&mut second).is_pending());

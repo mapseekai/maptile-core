@@ -32,7 +32,7 @@ use crate::io::file_stamp::FileStamp;
 use crate::sources::{TileCoord, TileQuery};
 
 pub(super) struct GeometrySource {
-    pool: Arc<QueryPool>,
+    pool: QueryPool,
     query: SpatialQuery,
     local: Option<(PathBuf, FileStamp)>,
     remote: bool,
@@ -59,7 +59,7 @@ impl GeometrySource {
             .ok_or_else(|| config("path must be UTF-8"))?
             .to_owned();
         let running = QueryControl::pending();
-        let _finished = FinishQuery(running.clone());
+        let _finished = FinishQuery(&running);
         let mut source = Self::open_input(
             cfg,
             &location,
@@ -74,16 +74,16 @@ impl GeometrySource {
         if source.bounds.is_none() && cfg.bounds_mode != BoundsMode::Skip {
             let manager = SpatialManager::new(cfg.query_options.clone(), &location, None);
             let (done, finished) = std::sync::mpsc::channel();
-            let timed_out = Arc::new(AtomicBool::new(false));
+            let timed_out = AtomicBool::new(false);
             let bounds_result = std::thread::scope(|threads| {
-                let watchdog = running.clone();
-                let timed_out_flag = Arc::clone(&timed_out);
+                let watchdog = running.as_ref();
+                let timed_out = &timed_out;
                 threads.spawn(move || {
                     if matches!(
                         finished.recv_timeout(Duration::from_millis(cfg.query_options.timeout_ms)),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                     ) {
-                        timed_out_flag.store(true, Ordering::Release);
+                        timed_out.store(true, Ordering::Release);
                         loop {
                             watchdog.cancel();
                             if !matches!(
@@ -176,7 +176,8 @@ impl GeometrySource {
         if running.cancelled() {
             return Err(MaptileError::Cancelled);
         }
-        let manager = SpatialManager::new(cfg.query_options.clone(), location, remote.clone());
+        let is_remote = remote.is_some();
+        let manager = SpatialManager::new(cfg.query_options.clone(), location, remote);
         let conn = manager.open(running, secret)?;
         let attachment = running.bind(conn.interrupt_handle(), None);
         if running.cancelled() {
@@ -189,10 +190,10 @@ impl GeometrySource {
         drop(attachment);
         check_stamp(&local)?;
         Ok(Self {
-            pool: Arc::new(QueryPool::new(manager)?),
+            pool: QueryPool::new(manager)?,
             query,
             local,
-            remote: remote.is_some(),
+            remote: is_remote,
             options: cfg.query_options.clone(),
             bounds: resolved.bounds,
             fields: resolved.fields,

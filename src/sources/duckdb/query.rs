@@ -236,9 +236,9 @@ impl Drop for CancelQuery {
     }
 }
 
-pub(super) struct FinishQuery(pub(super) Arc<QueryControl>);
+pub(super) struct FinishQuery<'query>(pub(super) &'query QueryControl);
 
-impl Drop for FinishQuery {
+impl Drop for FinishQuery<'_> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.0.state.lock() {
             state.interrupt = None;
@@ -280,7 +280,7 @@ mod tests {
     fn error_and_unwind_detach_before_connection_drops_even_before_finish() {
         for panic in [false, true] {
             let running = QueryControl::pending();
-            let _completion = FinishQuery(running.clone());
+            let _completion = FinishQuery(&running);
             let connection = CheckedConnection::new(&running);
             let dropped = connection.dropped.clone();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn attachment_drop_waits_for_in_flight_interrupt() {
         let running = QueryControl::pending();
-        let _completion = FinishQuery(running.clone());
+        let _completion = FinishQuery(&running);
         let finished = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready) = std::sync::mpsc::channel();
         let (drop_tx, drop_rx) = std::sync::mpsc::channel();
@@ -380,7 +380,7 @@ mod tests {
                     let running = running.clone();
                     move || {
                         let connection = connection;
-                        let _completion = FinishQuery(running.clone());
+                        let _completion = FinishQuery(&running);
                         let _attachment = running.attach(&connection.connection);
                         panic!("aborted queued closure must not start");
                     }
@@ -393,7 +393,7 @@ mod tests {
                 assert!(task.await.unwrap_err().is_cancelled());
                 assert!(dropped.load(Ordering::SeqCst));
                 running.assert_detached();
-                drop(FinishQuery(running));
+                drop(FinishQuery(&running));
             });
     }
 
@@ -406,7 +406,7 @@ mod tests {
         let connection = Connection::open_in_memory().unwrap();
         let _attachment = running.attach(&connection);
         assert!(running.cancelled());
-        drop(FinishQuery(running.clone()));
+        drop(FinishQuery(&running));
         assert!(!running.interrupt());
         let value: i32 = connection
             .query_row("SELECT 42", [], |row| row.get(0))
@@ -422,7 +422,7 @@ mod tests {
         let worker = tokio::task::spawn_blocking({
             let running = running.clone();
             move || {
-                let _completion = FinishQuery(running.clone());
+                let _completion = FinishQuery(&running);
                 let connection = Connection::open_in_memory().unwrap();
                 let _attachment = running.attach(&connection);
                 entered.send(()).unwrap();

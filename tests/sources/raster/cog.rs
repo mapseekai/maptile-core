@@ -48,6 +48,42 @@ async fn opens_geotiff_and_queries_pixel_without_gdal() {
     assert_eq!(point.values, vec![73.0]);
 }
 
+#[tokio::test]
+async fn reopening_the_same_local_cog_reuses_the_supplied_block_cache() {
+    use async_geotiff::io::BlockCache;
+    use maptile_core::sources::RasterPointQuery;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.tif");
+    raster_fixture::write_world_tiff(&path, |_| 73);
+    let cache = Arc::new(BlockCache::new(Default::default()));
+    let mut config = cog_config(CogObjectSource::Local(path.to_str().unwrap().into()));
+    config.block_cache = Some(cache.clone());
+    let query = RasterPointQuery {
+        x: 0.0,
+        y: 0.0,
+        coord_crs: "EPSG:4326".into(),
+        bidx: vec![1],
+    };
+    let first = AsyncCogSource::open(config.clone()).await.unwrap();
+    assert_eq!(
+        first.query_raster_point(&query).await.unwrap().values,
+        [73.0]
+    );
+    drop(first);
+    let before = cache.stats();
+    assert!(before.decoded > 0);
+
+    let reopened = AsyncCogSource::open(config).await.unwrap();
+    assert_eq!(
+        reopened.query_raster_point(&query).await.unwrap().values,
+        [73.0]
+    );
+    let after = cache.stats();
+    assert_eq!(after.decoded, before.decoded);
+    assert!(after.hits > before.hits);
+}
+
 #[cfg(feature = "raster")]
 #[tokio::test]
 async fn coverage_rejects_invalid_query_before_checking_snapshot() {

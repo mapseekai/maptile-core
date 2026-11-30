@@ -241,7 +241,7 @@ impl GeoParquetSource {
         let mut geometry = tokio::time::timeout_at(
             deadline,
             crate::transport::spawn_blocking(move || {
-                let _completion = FinishQuery(running.clone());
+                let _completion = FinishQuery(&running);
                 open(&options, &running)
             }),
         )
