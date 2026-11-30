@@ -149,7 +149,6 @@ pub(crate) async fn read_coverage(
             data: Bytes::new(),
         });
     };
-    query.validate()?;
     if query.crs != metadata.crs {
         return Err(invalid("only the native coverage CRS is supported"));
     }

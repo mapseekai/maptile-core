@@ -48,6 +48,38 @@ async fn opens_geotiff_and_queries_pixel_without_gdal() {
     assert_eq!(point.values, vec![73.0]);
 }
 
+#[cfg(feature = "raster")]
+#[tokio::test]
+async fn coverage_rejects_invalid_query_before_checking_snapshot() {
+    use maptile_core::{error::MaptileError, sources::raster_coverage::CoverageQuery};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("coverage.tif");
+    raster_fixture::write_world_tiff(&path, |_| 73);
+    let source = AsyncCogSource::open(cog_config(CogObjectSource::Local(
+        path.to_str().unwrap().into(),
+    )))
+    .await
+    .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(matches!(
+        source.raster_coverage(None).await,
+        Err(MaptileError::VersionChanged(_))
+    ));
+
+    let query = CoverageQuery {
+        bounds: [0.0, 0.0, 1.0, 1.0],
+        crs: "EPSG:4326".into(),
+        width: 0,
+        height: 1,
+    };
+    let error = source.raster_coverage(Some(&query)).await.unwrap_err();
+    assert!(
+        matches!(error, MaptileError::InvalidRequest(_)),
+        "{error:?}"
+    );
+}
+
 #[cfg(feature = "agtiff")]
 #[tokio::test]
 async fn corrupted_local_tiff_preserves_backend_error_instead_of_config() {

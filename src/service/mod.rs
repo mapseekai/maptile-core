@@ -26,10 +26,12 @@ use crate::sources::{
 #[derive(Clone, Copy, Debug)]
 pub struct ReadTarget<'a> {
     pub source: &'a str,
-    /// Opaque visibility scope chosen by the caller before admission.
+    /// Opaque cache scope selected by the caller for the request's authorized visibility.
     pub scope: &'a str,
     pub query: Option<&'a TileQuery<'a>>,
+    /// Absolute deadline for the dispatched read.
     pub deadline: Option<Instant>,
+    /// Cancellation token for the dispatched read.
     pub cancellation: Option<&'a CancellationToken>,
 }
 
@@ -112,7 +114,9 @@ impl<'a> ValidatedTileRequest<'a> {
 /// Middleware layer wrapping canonical tile reads inside [`TileStack`].
 #[async_trait::async_trait]
 pub trait TileLayer: Send + Sync + 'static {
-    /// Handle an admitted `request`, delegating downstream reads to `next`.
+    /// Handle an admitted `request` or continue with [`TileService::read`].
+    ///
+    /// Return directly to short-circuit the remaining layers and the source.
     async fn read(
         &self,
         request: &ValidatedTileRequest<'_>,
@@ -138,7 +142,9 @@ impl std::fmt::Debug for TileService<'_> {
 }
 
 impl TileService<'_> {
-    /// Invoke the next layer in the chain, or the canonical [`CatalogService`] read when empty.
+    /// Continue with the same admitted request through the remaining layers.
+    ///
+    /// When no layer remains, read through [`CatalogService`].
     ///
     /// # Errors
     ///
@@ -220,11 +226,20 @@ impl TileStack {
         }
     }
 
-    /// Execute a single online tile read through all configured layers.
+    /// Run an online tile read through layers in [registration order](TileStackBuilder::layer).
+    ///
+    /// The stack validates the request before running the layers. It checks the
+    /// size and encoding of the tile returned to the caller.
+    /// The target deadline and cancellation apply to the dispatched read, including
+    /// response validation.
+    ///
+    /// See the [PMTiles read example][pmtiles-read] for a complete tile read.
+    ///
+    /// [pmtiles-read]: https://github.com/mapseekai/maptile-core/blob/main/examples/read_pmtiles.rs
     ///
     /// # Errors
     ///
-    /// Returns request-validation, missing-source, cancellation, deadline, or backend errors.
+    /// Propagates request, source, layer, cancellation, and deadline errors.
     pub async fn read(&self, request: TileRequest<'_>) -> MaptileResult<TileOutcome> {
         let snapshot = self.engine.catalog().snapshot();
         let generation = snapshot.generation();
