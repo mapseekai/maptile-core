@@ -352,6 +352,9 @@ impl TileSource for AsyncCogSource {
         &self,
         query: Option<&coverage::CoverageQuery>,
     ) -> MaptileResult<coverage::CoverageResponse> {
+        if let Some(query) = query {
+            query.validate()?;
+        }
         let reader = self.reader.clone();
         let query = query.cloned();
         self.read_raw(async move { coverage::read_coverage(reader, query.as_ref()).await })

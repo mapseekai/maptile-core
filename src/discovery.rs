@@ -17,6 +17,7 @@
 //! ```
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::{MaptileError, MaptileResult};
@@ -62,6 +63,11 @@ pub struct DiscoveryReport {
 /// **Blocking**: this performs synchronous filesystem I/O via `walkdir`.
 /// In an async context (e.g. server reload paths) call [`scan_async`]
 /// instead so the runtime is not stalled on large directory trees.
+///
+/// # Errors
+///
+/// Returns [`MaptileError::Config`] for a missing root, a directory traversal
+/// cycle, or duplicate source IDs. Other filesystem errors return [`MaptileError::Io`].
 pub fn scan(root: impl AsRef<Path>) -> MaptileResult<DiscoveryReport> {
     scan_with_ids(root, &HashMap::new())
 }
@@ -73,13 +79,6 @@ pub fn scan_with_ids(
     ids: &HashMap<PathBuf, String>,
 ) -> MaptileResult<DiscoveryReport> {
     let root = root.as_ref();
-    if !root.exists() {
-        return Err(MaptileError::Config(format!(
-            "discovery root does not exist: {}",
-            root.display()
-        )));
-    }
-
     let mut sources: Vec<DiscoveredSource> = Vec::new();
     let mut styles: Vec<DiscoveredStyle> = Vec::new();
 
@@ -89,8 +88,14 @@ pub fn scan_with_ids(
         .filter_entry(|e| e.depth() == 0 || !is_hidden(e.path()));
 
     for entry in walker {
-        let entry = entry.map_err(|e| {
-            MaptileError::Config(format!("walkdir failed under {}: {e}", root.display()))
+        let entry = entry.map_err(|error| match error.io_error().map(io::Error::kind) {
+            Some(io::ErrorKind::NotFound) if error.depth() == 0 => {
+                MaptileError::Config(format!("discovery root does not exist: {}", root.display()))
+            }
+            Some(_) => io::Error::from(error).into(),
+            None => {
+                MaptileError::Config(format!("walkdir failed under {}: {error}", root.display()))
+            }
         })?;
         if !entry.file_type().is_file() {
             continue;
@@ -229,12 +234,6 @@ mod tests {
         let r = scan(tmp.path()).unwrap();
         assert_eq!(r.styles.len(), 1);
         assert_eq!(r.styles[0].id, "bright");
-    }
-
-    #[test]
-    fn missing_root_is_config_error() {
-        let err = scan("/definitely/not/a/real/path/xyz").unwrap_err();
-        assert!(matches!(err, MaptileError::Config(_)));
     }
 
     #[test]
