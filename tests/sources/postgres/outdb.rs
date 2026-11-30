@@ -66,6 +66,7 @@ async fn quoted_schema_and_function_render_real_raster() {
         CREATE FUNCTION {schema}.{function}(z integer,x integer,y integer,bounds geometry,params jsonb)
         RETURNS TABLE(filepath text) LANGUAGE sql AS $$
         SELECT {filepath}::text WHERE z=0 AND x=0 AND y=0 AND ST_XMin(bounds)<0 AND params='{{}}'::jsonb
+        UNION ALL SELECT {filepath}::text FROM generate_series(1, 2) WHERE z=0 AND x=0 AND y=0 AND params='{{"mosaic":true}}'::jsonb
         UNION ALL SELECT repeat('x', 16385) WHERE z=1 AND x=0 AND y=0
         UNION ALL SELECT {filepath}::text FROM generate_series(1, 65) WHERE z=1 AND x=1 AND y=0;
         $$;
@@ -108,20 +109,36 @@ async fn quoted_schema_and_function_render_real_raster() {
         "raster:tile":{"format":"png","tilesize":64}
     })).unwrap()).unwrap();
     style.format = RasterOutputFormat::Webp;
+    style.tile_size = 65;
     let coord = TileCoord { z: 0, x: 0, y: 0 };
     let query = TileQuery {
         style: Some(&style),
         ..Default::default()
     };
     let tile = source.get_tile(coord, Some(&query)).await.unwrap();
+    let mosaic = source
+        .get_tile_with_params(0, 0, 0, Some(serde_json::json!({"mosaic": true})), &style)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        image::guess_format(&tile.data).unwrap(),
-        image::ImageFormat::Png
+        [&tile, &mosaic].map(|tile| {
+            let format = image::guess_format(&tile.data).unwrap();
+            let image = image::load_from_memory(&tile.data).unwrap().to_rgba8();
+            (
+                format,
+                tile.info.format,
+                image.dimensions(),
+                image.get_pixel(32, 32).0,
+            )
+        }),
+        [(
+            image::ImageFormat::Png,
+            TileFormat::Png,
+            (64, 64),
+            [50, 100, 150, 255]
+        ); 2]
     );
-    assert_eq!(tile.info.format, TileFormat::Png);
-    let image = image::load_from_memory(&tile.data).unwrap().to_rgba8();
-    assert_eq!(image.dimensions(), (64, 64));
-    assert_eq!(image.get_pixel(32, 32).0, [50, 100, 150, 255]);
     let batch = source
         .read_tile_batch(&[coord], Some(&query))
         .await

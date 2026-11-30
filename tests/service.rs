@@ -847,6 +847,43 @@ async fn an_old_export_flight_does_not_block_a_republished_revision() {
 }
 
 #[tokio::test]
+async fn online_read_releases_unrelated_retired_drivers() {
+    let hold = Arc::new(Notify::new());
+    let driver = Arc::new(Driver {
+        hold: Some(hold.clone()),
+        ..Driver::new("sample", "v1", Bytes::from_static(b"target"))
+    });
+    let service = engine(driver.clone());
+    let unrelated = Arc::new(Driver::new("unrelated", "v1", Bytes::new()));
+    let mut update = service.catalog().update();
+    update.put(unrelated.clone()).unwrap();
+    service.catalog().publish(update).unwrap();
+
+    let stack = TileStack::builder(service.clone()).build();
+    let mut reading = Box::pin(stack.read(ReadTarget::new("sample", "public").at(ORIGIN)));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while driver.calls.load(Ordering::SeqCst) == 0 {
+            assert!(futures::poll!(reading.as_mut()).is_pending());
+            tokio::task::yield_now().await;
+        }
+
+        let mut update = service.catalog().update();
+        update.remove("sample");
+        update.remove("unrelated");
+        service.catalog().publish(update).unwrap();
+
+        assert_eq!(unrelated.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(driver.stops.load(Ordering::SeqCst), 0);
+        hold.notify_one();
+        let result = reading.await.unwrap();
+        assert_eq!(result.tile().unwrap().data, &b"target"[..]);
+        assert_eq!(driver.stops.load(Ordering::SeqCst), 1);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn export_session_releases_unrelated_retired_drivers() {
     let service = engine(Arc::new(Driver::new(
         "sample",
