@@ -1,17 +1,17 @@
 # MapLibre Native Rust binding
 
 This directory contains the build inputs from the published `maplibre_native`
-0.9.3 crate. `maptile-core` uses this relative path dependency so the native ABI
+0.10.0 crate. `maptile-core` uses this relative path dependency so the native ABI
 fixes also reach applications that depend on this repository by Git or path.
 It is not a separately published binding release.
 
 ## Origin and license
 
 - Upstream: <https://github.com/maplibre/maplibre-native-rs>
-- Crate: <https://crates.io/crates/maplibre_native/0.9.3>
+- Crate: <https://crates.io/crates/maplibre_native/0.10.0>
 - Published archive SHA-256:
-  `d446b3c5a43e227d3ace7c70739252362ae70e3571548063d434f0c2368d3267`
-- Archive VCS revision: `2cf177200470f80a2674fa5870e122ee18e6c157`
+  `54d008fcc8e3769f122146610ec4efb2e82dcbda5a9c487529bcc5c63dbd1a31`
+- Archive VCS revision: `d5295457f5c0492c2a783becd0d38539b84545bc`
 - Binding license: [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE).
   Upstream authors and source attribution are retained.
 
@@ -29,8 +29,7 @@ Debug or optimized build. The managed source checkout lives under Cargo's
 `MLN_LOCAL_REPOSITORY` source checkouts remain supported.
 
 Precompiled builds require explicit, matching archive and header inputs with
-RTTI enabled and `NDEBUG` defined. There is no automatic download: the original
-0.9.3 assets do not meet this ABI contract. Header refresh removes stale generated
+RTTI enabled and `NDEBUG` defined. Header refresh removes stale generated
 headers while checking that cleanup cannot sever the input paths, including
 symlinks. Checks use a fresh backup directory so an interrupted earlier check
 does not block subsequent builds. A forced kill can leave a complete backup and

@@ -68,7 +68,7 @@ DATABASE_URL="postgres://..." cargo test --locked --features postgres \
 
 ## 原生渲染构建
 
-`render` 通过相对路径依赖仓库内的 [`third_party/maplibre-native-rs`](../third_party/maplibre-native-rs/README.md)（包版本 `0.9.3`），使 RTTI、`NDEBUG` 和头文件缓存修正直接随 Git / path 依赖生效，下游无需配置 `[patch]`。
+`render` 通过相对路径依赖仓库内的 [`third_party/maplibre-native-rs`](../third_party/maplibre-native-rs/README.md)（包版本 `0.10.0`）。通过 Git 或路径依赖使用本库时，Cargo 会使用包含 RTTI、`NDEBUG` 和头文件缓存修正的绑定。
 
 ### 源码构建（默认）
 
@@ -123,7 +123,7 @@ CARGO_BUILD_JOBS=2 cargo build --locked --features render
 
 - 核心库编译时须启用 `MLN_WITH_RTTI=ON` 且定义 `NDEBUG`（Release 或 RelWithDebInfo）；预编译模式下桥接在 Rust Debug 构建中同样定义 `NDEBUG`。
 - 须使用包含原生依赖的 amalgam archive；本机仍需满足系统库链接要求。
-- 构建脚本不自动下载旧 0.9.3 预编译包，缺少任一变量会直接报错。
+- 通过 `MLN_CORE_LIBRARY_PATH` 和 `MLN_CORE_LIBRARY_HEADERS_PATH` 提供 ABI 匹配的预编译输入。两个变量都必须设置。
 - 分发含原生渲染器的二进制时，须附带构建生成的 `mbgl-core.license`，详见 [第三方声明](third-party-notices.md)。
 
 ## 文档与基准

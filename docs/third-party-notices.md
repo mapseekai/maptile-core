@@ -29,7 +29,7 @@ Martin 采用 MIT / Apache-2.0 双许可，仓库保留其完整许可文本：[
 
 ## MapLibre Native
 
-仓库内 [`third_party/maplibre-native-rs`](../third_party/maplibre-native-rs/README.md) 保留了 `maplibre_native` 0.9.3 的 Rust/C++ 绑定源码，用于修正原生构建中的 RTTI、`NDEBUG` 与头文件缓存问题。该绑定由 Yuri Astrakhan 与 MapLibre contributors 提供，采用 [MIT](../third_party/maplibre-native-rs/LICENSE-MIT) / [Apache-2.0](../third_party/maplibre-native-rs/LICENSE-APACHE) 双许可；来源校验与本地改动清单见该目录 README。
+仓库内 [`third_party/maplibre-native-rs`](../third_party/maplibre-native-rs/README.md) 包含 `maplibre_native` 0.10.0 的 Rust/C++ 绑定源码，以及 RTTI、`NDEBUG` 和头文件缓存的构建修正。该绑定由 Yuri Astrakhan 与 MapLibre contributors 提供，采用 [MIT](../third_party/maplibre-native-rs/LICENSE-MIT) 或 [Apache-2.0](../third_party/maplibre-native-rs/LICENSE-APACHE) 许可。上游包的校验值和本地改动见该目录 README。
 
 `render` 特性链接 [MapLibre Native](https://github.com/maplibre/maplibre-native)（BSD-2-Clause）。分发含原生渲染器的构建产物时，须保留适用的版权声明，并附带 CMake 构建生成的 `mbgl-core.license`（包含 Boost 等传递依赖声明），详见 [原生渲染构建](development.md#原生渲染构建)。
 

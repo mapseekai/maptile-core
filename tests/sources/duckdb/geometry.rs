@@ -115,6 +115,35 @@ async fn genuine_geoparquet_projects_filters_and_preserves_properties_and_ids() 
     assert!(!layer.keys.iter().any(|k| k == "bbox" || k == "id"));
 }
 
+#[cfg(feature = "render")]
+#[tokio::test]
+async fn renders_with_a_live_geoparquet_source() {
+    use crate::render::{MapLibreRenderer, RenderFormat, RenderRequest};
+
+    let fixture = fixture_points(&[(10.0, 60.0)], false);
+    let mut config = fixture.config();
+    config.trust_covering = false;
+    let source = GeoParquetSource::open(config).unwrap();
+    let before = source.get_tile(TILE, None).await.unwrap().data;
+    let tile = mvt::decode(&before).unwrap();
+    assert_eq!(tile.layers[0].features.len(), 1);
+    assert_eq!(tile.layers[0].features[0].id, Some(1));
+
+    let style = include_str!("../../../testdata/render-style.json");
+    let mut request = RenderRequest::for_tile(style, 0, 0, 0, 1, RenderFormat::Png);
+    request.width = 64;
+    request.height = 48;
+    let mut renderer = MapLibreRenderer::new(64, 48, 1.0).unwrap();
+    let rendered = renderer.render(&request).unwrap();
+    let pixels = image::load_from_memory_with_format(&rendered.bytes, image::ImageFormat::Png)
+        .unwrap()
+        .into_rgba8();
+    assert_eq!(pixels.dimensions(), (64, 48));
+    assert!(pixels.pixels().any(|pixel| pixel != pixels.get_pixel(0, 0)));
+    assert_eq!(source.get_tile(TILE, None).await.unwrap().data, before);
+    source.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn mercator_source_matches_wgs84_and_unknown_crs_requires_override() {
     let projected = fixture(

@@ -1,10 +1,10 @@
-# Vendored from maplibre_native 0.9.3; see README.md for provenance and local changes.
+# Vendored from maplibre_native 0.10.0. See README.md for provenance and local changes.
 
 [package]
 edition = "2021"
 rust-version = "1.90"
 name = "maplibre_native"
-version = "0.9.3"
+version = "0.10.0"
 publish = false
 authors = [
     "Yuri Astrakhan <YuriAstrakhan@gmail.com>",
