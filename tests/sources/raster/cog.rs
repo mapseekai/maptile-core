@@ -1017,9 +1017,8 @@ mod agtiff_cog {
         #[tokio::test]
         async fn rendered_png_uses_compiled_format() {
             let src = AsyncCogSource::open(fixture()).await.expect("open COG");
-            let mut style = EffectiveStyle::from_raster_style(raster_style::Style::from_value(serde_json::json!({"extensions": ["https://mapseekai.github.io/raster-style/extensions/raster/tile/v1.0.0/schema.json"], "version": "3.0", "renderer": {"type": "gray", "bidx": vec![1]}, "raster:tile": {"format": RasterOutputFormat::Png, "tilesize": 512}, "resampling": {"read": maptile_core::raster::ResamplingMethod::Bilinear, "reproject": maptile_core::raster::ResamplingMethod::Bilinear}})).unwrap())
+            let style = EffectiveStyle::from_raster_style(raster_style::Style::from_value(serde_json::json!({"extensions": ["https://mapseekai.github.io/raster-style/extensions/raster/tile/v1.0.0/schema.json"], "version": "3.0", "renderer": {"type": "gray", "bidx": vec![1]}, "raster:tile": {"format": RasterOutputFormat::Png, "tilesize": 512}, "resampling": {"read": maptile_core::raster::ResamplingMethod::Bilinear, "reproject": maptile_core::raster::ResamplingMethod::Bilinear}})).unwrap())
     .unwrap();
-            style.format = RasterOutputFormat::Webp;
             let q = TileQuery {
                 style: Some(&style),
                 ..Default::default()

@@ -4,7 +4,7 @@ use super::common;
 use maptile_core::{
     cache::CacheZoomRange,
     error::MaptileError,
-    raster::style::{EffectiveStyle, RasterOutputFormat},
+    raster::style::EffectiveStyle,
     sources::{
         TileCoord, TileFormat, TileQuery, TileSource,
         postgres::{
@@ -103,13 +103,11 @@ async fn quoted_schema_and_function_render_real_raster() {
         .prepare(source.tile_query())
         .await
         .expect("quoted names prepare");
-    let mut style=EffectiveStyle::from_raster_style(raster_style::Style::from_value(serde_json::json!({
+    let style=EffectiveStyle::from_raster_style(raster_style::Style::from_value(serde_json::json!({
         "extensions":["https://mapseekai.github.io/raster-style/extensions/raster/tile/v1.0.0/schema.json"],
         "version":"3.0","renderer":{"type":"rgb","bidx":[1,2,3]},
         "raster:tile":{"format":"png","tilesize":64}
     })).unwrap()).unwrap();
-    style.format = RasterOutputFormat::Webp;
-    style.tile_size = 65;
     let coord = TileCoord { z: 0, x: 0, y: 0 };
     let query = TileQuery {
         style: Some(&style),

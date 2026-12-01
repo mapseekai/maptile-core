@@ -835,7 +835,7 @@ mod raster_fixture;
 
 #[tokio::test]
 async fn mosaic_preserves_order_and_fills_nodata_without_gdal() {
-    use maptile_core::{raster::style::RasterOutputFormat, sources::TileFormat};
+    use maptile_core::sources::TileFormat;
 
     let dir = tempfile::tempdir().unwrap();
     raster_fixture::write_world_tiff(&dir.path().join("a.tif"), |pixel| {
@@ -843,8 +843,7 @@ async fn mosaic_preserves_order_and_fills_nodata_without_gdal() {
     });
     raster_fixture::write_world_tiff(&dir.path().join("b.tif"), |_| 90);
     let store = Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
-    let mut style = raster_fixture::gray_png_style();
-    style.format = RasterOutputFormat::Webp;
+    let style = raster_fixture::gray_png_style();
     let query = TileQuery {
         style: Some(&style),
         ..Default::default()

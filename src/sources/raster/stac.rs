@@ -689,7 +689,7 @@ mod tests {
 
     #[tokio::test]
     async fn tile_reports_compiled_output_format() {
-        use crate::raster::style::{RasterOutputFormat, RasterStyle};
+        use crate::raster::style::RasterStyle;
         use async_geotiff::mosaic::Backend;
         use object_store::{ObjectStoreExt, memory::InMemory, path::Path};
 
@@ -733,8 +733,7 @@ mod tests {
         let document =
             RasterStyle::from_json(r#"{"version":"3.0","renderer":{"type":"gray","bidx":[1]}}"#)
                 .unwrap();
-        let mut style = EffectiveStyle::from_raster_style(document).unwrap();
-        style.format = RasterOutputFormat::Webp;
+        let style = EffectiveStyle::from_raster_style(document).unwrap();
         let query = TileQuery {
             style: Some(&style),
             ..Default::default()

@@ -131,8 +131,11 @@ mod tests {
             style.raster_style(),
             &raster_style::Style::from_value(document.clone()).unwrap()
         );
-        assert_eq!(style.tile_size, 512);
-        assert_eq!(style.format, crate::raster::style::RasterOutputFormat::Webp);
+        assert_eq!(style.tile_size(), 512);
+        assert_eq!(
+            style.format(),
+            crate::raster::style::RasterOutputFormat::Webp
+        );
         let mut changed = document;
         changed["opacity"] = serde_json::json!(0.6);
         let other = complete_style(changed);
@@ -252,14 +255,14 @@ mod tests {
             canonical_render_hash(
                 Some(&viridis),
                 Some(MosaicPixelSelection::First),
-                viridis.tile_size,
+                viridis.tile_size(),
                 1,
                 1,
             ),
             canonical_render_hash(
                 Some(&plasma),
                 Some(MosaicPixelSelection::First),
-                plasma.tile_size,
+                plasma.tile_size(),
                 1,
                 1,
             )

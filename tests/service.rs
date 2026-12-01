@@ -82,7 +82,7 @@ impl TileDriver for Driver {
         Ok((coord.y == 0).then(|| {
             let data = if self.raster_style {
                 let query = query.unwrap();
-                let size = query.style.unwrap().tile_size as u8;
+                let size = query.style.unwrap().tile_size() as u8;
                 let hash = query.style_hash.unwrap();
                 Bytes::copy_from_slice(&[size, hash.as_bytes()[0]])
             } else {
@@ -434,14 +434,21 @@ async fn custom_driver_can_apply_raster_style_independent_of_advertised_tile_for
         ..Driver::new("sample", "v1", Bytes::new())
     });
     let stack = TileStack::builder(engine(driver.clone())).build();
-    let document = raster_style::Style::from_value(serde_json::json!({
-        "version": "3.0", "extensions": [raster_style::TILE_SCHEMA_URL],
-        "renderer": {"type": "gray", "bidx": [1]},
-        "raster:tile": {"format": "png", "tilesize": 128}
-    }))
-    .unwrap();
-    let style = EffectiveStyle::from_raster_style(document).unwrap();
-    for (tag, expected_calls) in [(3, 1), (3, 1), (7, 2)] {
+    for (size, format, tag, expected_calls) in [
+        (128, "png", 3, 1),
+        (128, "png", 3, 1),
+        (64, "png", 3, 2),
+        (64, "jpeg", 3, 3),
+        (64, "jpeg", 7, 4),
+        (128, "png", 3, 4),
+    ] {
+        let document = raster_style::Style::from_value(serde_json::json!({
+            "version": "3.0", "extensions": [raster_style::TILE_SCHEMA_URL],
+            "renderer": {"type": "gray", "bidx": [1]},
+            "raster:tile": {"format": format, "tilesize": size}
+        }))
+        .unwrap();
+        let style = EffectiveStyle::from_raster_style(document).unwrap();
         let query = TileQuery {
             style: Some(&style),
             style_hash: Some(StyleHash::from_bytes([tag; 32])),
@@ -454,7 +461,7 @@ async fn custom_driver_can_apply_raster_style_independent_of_advertised_tile_for
         let page = stack.read_batch(target, &[ORIGIN]).await.unwrap();
         let tile = page.tiles[0].tile().unwrap();
         assert_eq!(tile.info.format, TileFormat::Mvt);
-        assert_eq!(tile.data.as_ref(), &[128, tag]);
+        assert_eq!(tile.data.as_ref(), &[size, tag]);
         assert_eq!(driver.calls.load(Ordering::SeqCst), expected_calls);
     }
 }

@@ -178,8 +178,8 @@ pub(super) fn render_identity(
     let (size, format) = style.map_or((256, 0), |s| {
         use crate::raster::style::RasterOutputFormat::*;
         (
-            s.tile_size,
-            match s.format {
+            s.tile_size(),
+            match s.format() {
                 Png => 0,
                 Webp => 1,
                 Jpeg => 2,

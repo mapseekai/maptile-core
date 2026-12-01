@@ -150,7 +150,9 @@ bash scripts/ci/maptile-render-cargo.sh run --locked --features render --example
 
 启用 `agtiff` 后，使用 `AsyncCogSource::open(AsyncCogSourceConfig)` 打开单幅 COG；`CogObjectSource` 支持本地绝对路径、HTTP(S) URL 或注入的 `Arc<dyn ObjectStore>` + 对象键。
 
-每次切片请求先用 `RasterStyle::from_json` / `from_value` 解析样式，再经 `EffectiveStyle::from_raster_style` 构造传入 `TileQuery.style`。适配器经 `async-geotiff` 渲染并输出 PNG 或无损 WebP（选择 WebP 时须在 `raster:tile` 中声明 `"lossless": true`）。实现见 [`src/raster/agtiff_style.rs`](../src/raster/agtiff_style.rs) 与 [`src/sources/raster/cog.rs`](../src/sources/raster/cog.rs)。
+每次切片请求先用 `RasterStyle::from_json` / `from_value` 解析样式，再经 `EffectiveStyle::from_raster_style` 构造传入 `TileQuery.style`。用 `style.tile_size()` 读取瓦片边长（像素），用 `style.format()` 读取文档声明的输出格式。更改边长或格式时，更新文档的 `raster:tile` 并重新构造样式。
+
+适配器经 `async-geotiff` 渲染并输出 PNG 或无损 WebP（选择 WebP 时须在 `raster:tile` 中声明 `"lossless": true`）。实现见 [`src/raster/agtiff_style.rs`](../src/raster/agtiff_style.rs) 与 [`src/sources/raster/cog.rs`](../src/sources/raster/cog.rs)。
 
 接入要点：
 

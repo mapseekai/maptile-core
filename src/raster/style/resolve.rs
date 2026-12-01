@@ -1,10 +1,10 @@
-/// An immutable SDK document plus the output metadata used by tile caches.
+use super::RasterOutputFormat;
+
+/// A validated Raster Style document with its canonical JSON for tile cache keys.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectiveStyle {
     raster_style: raster_style::Style,
     raster_json: String,
-    pub tile_size: u32,
-    pub format: super::RasterOutputFormat,
 }
 
 impl EffectiveStyle {
@@ -13,25 +13,28 @@ impl EffectiveStyle {
             raster_style::TILE_SCHEMA_URL,
             raster_style::MOSAIC_SCHEMA_URL,
         ])?;
-        let json = document.to_json()?;
-        let value = document.as_value();
-        let format = match value
-            .pointer("/raster:tile/format")
-            .and_then(serde_json::Value::as_str)
-        {
-            Some("jpeg") => super::RasterOutputFormat::Jpeg,
-            Some("webp") => super::RasterOutputFormat::Webp,
-            _ => super::RasterOutputFormat::Png,
-        };
         Ok(Self {
-            tile_size: value
-                .pointer("/raster:tile/tilesize")
-                .and_then(serde_json::Value::as_f64)
-                .unwrap_or(256.0) as u32,
-            format,
-            raster_json: json,
+            raster_json: document.to_json()?,
             raster_style: document,
         })
+    }
+
+    /// Tile edge length in pixels, defaulting to 256.
+    #[must_use]
+    pub fn tile_size(&self) -> u32 {
+        self.raster_style.as_value()["raster:tile"]["tilesize"]
+            .as_f64()
+            .unwrap_or(256.0) as u32
+    }
+
+    /// Output format declared by the document, defaulting to PNG.
+    #[must_use]
+    pub fn format(&self) -> RasterOutputFormat {
+        match self.raster_style.as_value()["raster:tile"]["format"].as_str() {
+            Some("jpeg") => RasterOutputFormat::Jpeg,
+            Some("webp") => RasterOutputFormat::Webp,
+            _ => RasterOutputFormat::Png,
+        }
     }
 
     pub fn raster_style(&self) -> &raster_style::Style {
@@ -93,7 +96,31 @@ mod tests {
         }))
         .unwrap();
         let style = EffectiveStyle::from_raster_style(document).unwrap();
-        assert_eq!(style.tile_size, 512);
-        assert_eq!(style.format, super::super::RasterOutputFormat::Webp);
+        assert_eq!(style.tile_size(), 512);
+        assert_eq!(style.format(), RasterOutputFormat::Webp);
+    }
+
+    #[test]
+    fn tile_metadata_defaults_apply_to_each_missing_property() {
+        use RasterOutputFormat::{Jpeg, Png};
+
+        for (tile, expected) in [
+            (None, (256, Png)),
+            (Some(serde_json::json!({"format": "jpeg"})), (256, Jpeg)),
+            (Some(serde_json::json!({"tilesize": 64})), (64, Png)),
+        ] {
+            let mut document = serde_json::json!({
+                "version": "3.0", "renderer": {"type": "gray", "bidx": [1]}
+            });
+            if let Some(tile) = tile {
+                document["extensions"] = serde_json::json!([raster_style::TILE_SCHEMA_URL]);
+                document["raster:tile"] = tile;
+            }
+            let style = EffectiveStyle::from_raster_style(
+                raster_style::Style::from_value(document).unwrap(),
+            )
+            .unwrap();
+            assert_eq!((style.tile_size(), style.format()), expected);
+        }
     }
 }
