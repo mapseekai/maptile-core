@@ -84,7 +84,7 @@ DATABASE_URL="postgres://..." cargo test --locked --features postgres --test pos
 
 ## PMTiles 负缓存评估结论
 
-**结论：暂不为 PMTiles 默认引入 `NoTile` 负缓存，优先将内存预算分配给叶目录缓存（`PmtDirectoryCache`），并在前端样式中声明准确的图层 `bounds`。**
+**结论：暂不为 PMTiles 默认引入 `NoTile` 负缓存，优先将内存预算分配给叶目录缓存（`PmtDirectoryCache`），并在前端样式中为瓦片源配置准确的 `sources.<id>.bounds`。**
 
 使用公开底图访问序列（174 秒内合并同秒同键后 9,761 次读取，9,275 次 `NoTile`，含 1,368 次同坐标复访）回放稀疏 PMTiles 矢量归档（z0–21，21,400 个非空瓦片）的 5 轮中位数结果：
 
@@ -98,4 +98,4 @@ DATABASE_URL="postgres://..." cargo test --locked --features postgres --test pos
 
 - **默认叶目录已拦截网络开销**：16 MiB 叶目录下，9,275 次 `NoTile` 仅触发 6 次 HTTP Range；负缓存跳过的驱动调用已在内存目录判定，HTTP 请求数与流量无变化。
 - **受限内存下叶目录收益更高**：叶目录收紧至 128 KiB 时，从正缓存划出的同一份 1 MiB 预算加给叶目录可减少 544 次 Range（约 5.48 MiB），而加给 120 s 负缓存仅减少 71 次 Range（约 707 KiB）。
-- **客户端边界裁剪更直接**：MapLibre GL JS 对照测试中，传入图层 `bounds` 可消除越界空请求（24/24 有数据）；省略 `bounds` 时多出 12 次 `NoTile`（共 36 次请求）。
+- **客户端边界裁剪更直接**：MapLibre GL JS 对照测试中，配置瓦片源的 `bounds` 可消除越界空请求（24/24 有数据）；省略 `bounds` 时多出 12 次 `NoTile`（共 36 次请求）。

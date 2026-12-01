@@ -17,7 +17,7 @@ cargo --version
 | Feature 组合 | 原生依赖 | 说明 |
 | --- | --- | --- |
 | 默认 | Rust、平台链接器、C 编译器 | 目录、读取栈、缓存、CQL2、样式与渲染请求类型 |
-| `duckdb` / `geoparquet` / `local-vector` | C/C++ 工具链 | 编译 bundled DuckDB；运行期需匹配版本的 Spatial / HTTPFS 扩展 |
+| `duckdb` / `geoparquet` / `local-vector` | C/C++ 工具链 | 编译 bundled DuckDB；需要匹配版本的 Spatial 扩展，直接读取不可变 HTTP/S3 对象时还需 HTTPFS |
 | `agtiff` / `stac` | PROJ ≥ 9.6.2 与匹配坐标数据目录 | `proj-sys` 探测系统 PROJ，不满足时通过 CMake 从随包源码编译 |
 | `raster` | GDAL 3.4–3.12（含头文件）与 PROJ | macOS CI 用 GDAL 3.12，Ubuntu 24.04 用系统发行版 GDAL |
 | `render`（macOS） | C/C++、CMake、Ninja、Xcode Command Line Tools | Metal 后端 |

@@ -108,7 +108,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo doc --locked --no-deps
 ```
 
-问题反馈与 PR 请提交至 [GitHub Issues](https://github.com/mapseekai/maptile-core/issues)。提交 PR 时注明启用的 features、复现步骤与验证命令；修改公共 API 时同步更新示例与文档。开发规范见 [AGENTS.md](AGENTS.md)。
+通过 [GitHub Issues](https://github.com/mapseekai/maptile-core/issues) 反馈问题，通过 [GitHub Pull Requests](https://github.com/mapseekai/maptile-core/pulls) 提交 PR。提交 PR 时注明启用的 features、复现步骤与验证命令；修改公共 API 时同步更新示例与文档。开发规范见 [AGENTS.md](AGENTS.md)。
 
 ## 许可证
 

@@ -45,9 +45,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     })
     .await?;
 
-    let tile = source.get_tile(TileCoord { z: 2, x: 2, y: 1 }, None).await?;
+    let result = source.get_tile(TileCoord { z: 2, x: 2, y: 1 }, None).await;
     source.close().await?;
-    println!("{} bytes of MVT", tile.data.len());
+    println!("{} bytes of MVT", result?.data.len());
     Ok(())
 }
 ```

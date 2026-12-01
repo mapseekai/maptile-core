@@ -10,7 +10,7 @@
 | `mbtiles` | 只读 MBTiles 源及归档维护工具 | SQLite 与 `mbtiles` crate，隐含 `zstd` |
 | `postgres` | PostGIS 表源、PostgreSQL 瓦片函数 | `tokio-postgres`、`deadpool-postgres`、`rustls` |
 | `cloud` | 对象存储接入（`object_store`） | 与 `pmtiles` 同时启用可读取对象存储 PMTiles |
-| `duckdb` | GeoParquet 与本地 FlatGeobuf 动态切片 | bundled DuckDB；需运行时 Spatial（远程需 HTTPFS）扩展 |
+| `duckdb` | GeoParquet 与本地 FlatGeobuf 动态切片 | bundled DuckDB；需要 Spatial 扩展，直接读取不可变 HTTP/S3 对象时还需 HTTPFS |
 | `geoparquet` / `local-vector` | `duckdb` 的别名 | 见 [GeoParquet 与 FlatGeobuf](geoparquet.md) |
 | `parquet-archive` | 预编码瓦片的 Parquet 归档 | Arrow + Parquet，不依赖 DuckDB；瓦片列块须未压缩 |
 | `agtiff` | COG 切片、像元点查与固定镶嵌 | `async-geotiff`、`object_store`、`proj`、`reqwest`，不依赖 GDAL |
