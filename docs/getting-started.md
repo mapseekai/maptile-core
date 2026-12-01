@@ -1,12 +1,10 @@
-# 读取第一张瓦片
+# 快速开始
 
-本教程通过仓库自带的 PMTiles 合成样例，验证 `LocalPmtilesSource`、`CatalogService` 和 `TileStack` 的接入流程。完成后，你可以用同样的 API 读取自己的瓦片归档。
+使用仓库内置的 PMTiles 合成样例跑通 `LocalPmtilesSource`、`CatalogService` 与 `TileStack` 的完整链路。示例代码见 [`examples/read_pmtiles.rs`](../examples/read_pmtiles.rs)，样例说明见 [测试样例](../tests/fixtures/README.md)。
 
-实现与完整代码见 [`examples/read_pmtiles.rs`](../examples/read_pmtiles.rs)，数据说明见[测试样例](../tests/fixtures/README.md)。
+## 1. 准备环境
 
-## 1. 准备项目
-
-准备 Rust 1.98.1、Git 和本机 C/C++ 编译工具，然后获取仓库：
+需要 Rust 1.98.1、Git 与本机 C/C++ 编译工具。克隆仓库后，`rust-toolchain.toml` 会自动选择对应工具链：
 
 ```sh
 git clone https://github.com/mapseekai/maptile-core.git
@@ -14,39 +12,37 @@ cd maptile-core
 rustup show active-toolchain
 ```
 
-仓库中的 `rust-toolchain.toml` 会让 rustup 选择指定版本。额外后端的环境准备见[开发与构建](development.md)。
+可选后端的原生依赖见 [开发与构建](development.md)。
 
 ## 2. 运行读取示例
-
-在仓库根目录运行：
 
 ```sh
 cargo run --locked --features pmtiles --example read_pmtiles
 ```
 
-程序读取 `tests/fixtures/sample.pmtiles` 的 `z=0、x=0、y=0`，预期输出：
+示例读取 `tests/fixtures/sample.pmtiles` 的 `0/0/0`，输出：
 
 ```text
 sample 0/0/0: 14 bytes (Mvt, Uncompressed)
 ```
 
-这 14 字节是合成载荷 `test-tile-data`，用于验证归档读取和组件连接。示例使用 `CARGO_MANIFEST_DIR` 定位文件，因此路径由仓库位置确定。
+这 14 字节为合成载荷 `test-tile-data`，仅用于验证读取与缓存链路。
 
-## 3. 理解调用过程
+## 3. 调用链路
 
-示例依次完成以下操作：
+示例按以下顺序执行：
 
-1. 用 `TileCache::new` 和 `CatalogService::new` 创建带缓存的目录服务。
+1. 用 `TileCache::new` 和 `CatalogService::new` 初始化带缓存的目录服务。
 2. 用 `LocalPmtilesSource::open(config).await?` 打开归档。
-3. 用 `update.put` 和 `catalog.publish` 原子发布目录。
-4. 用 `TileStack::builder(catalog).build()` 构建默认栈。
+3. 用 `update.put` 与 `catalog.publish` 原子发布目录快照。
+4. 用 `TileStack::builder(catalog).build()` 构建读取栈。
 5. 用 `stack.read(ReadTarget::new("sample", "cli").at(coord)).await` 读取瓦片。
 
-`scope` 用于隔离规范缓存。应用先鉴权，再根据实际可见范围设定 scope。目录快照和关闭语义详见[架构与生命周期](architecture.md)。
+`ReadTarget` 中的 `scope` 用于隔离规范缓存。生产服务须先鉴权，再按授权可见范围设定 `scope`。目录快照与生命周期语义见 [架构与生命周期](architecture.md)。
 
-## 4. 接入自己的 PMTiles
+## 4. 接入自有 PMTiles
 
-在应用的 `Cargo.toml` 中声明依赖：
+在 `Cargo.toml` 中声明依赖（本地联调可改用 `path = "../maptile-core"`）：
 
 ```toml
 [dependencies]
@@ -54,24 +50,30 @@ maptile-core = { git = "https://github.com/mapseekai/maptile-core.git", features
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-本地联调可以将 Git 依赖改为 `maptile-core = { path = "../maptile-core", features = ["pmtiles"] }`。从[项目首页的完整示例](../README.md#在-rust-项目中接入)开始，将 `PmtilesConfig.path` 指向自己的归档，并使用归档内存在的瓦片坐标。
+参考 [README 中的最小示例](../README.md#在项目中使用)，将 `PmtilesConfig.path` 指向目标归档并替换存在的瓦片坐标：
 
-`PmtilesConfig.id` 是应用内的数据源标识，后续查询和替换操作使用同一个 ID。`serve_as: None` 使用归档声明的格式；格式转换可通过[数据源与查询](sources.md#格式与压缩编码)中介绍的转码入口完成。
+- `PmtilesConfig.id` 是目录内的源标识，查询与替换共用该 ID。
+- `serve_as: None` 沿用归档声明的格式；格式转码见 [格式与压缩编码](sources.md#格式与压缩编码)。
+- 注册前调用 `source.tilejson()` 读取元数据；发布后通过 `catalog.catalog().snapshot().describe(id)` 获取描述符。库内 TileJSON 不包含对外瓦片 URL。
 
-注册前可通过 `source.tilejson()` 查看元数据；发布后可用 `catalog.catalog().snapshot().describe(id)` 查看同一代目录中的描述符。内部 TileJSON 不含对外瓦片地址。
+## 5. 处理瓦片结果与 HTTP 适配
 
-## 5. 处理瓦片结果
+`stack.read` 返回 `TileOutcome`：
 
-`stack.read` 返回 `TileOutcome`。`NoTile` 表示没有瓦片，`Present` 包含完整的 `TileResponse`，`Partial` 表示组合源降级，可带瓦片或没有瓦片。`TileResponse` 的字段如下：
+- `NoTile`：该坐标无瓦片。
+- `Present(TileResponse)`：完整瓦片。
+- `Partial { tile, failures }`：组合源部分降级，可能携带部分瓦片或为空。
 
-| 字段 | 内容 | 使用方式 |
+`TileResponse` 字段：
+
+| 字段 | 含义 | 用途 |
 | --- | --- | --- |
-| `data` | 本次瓦片的 `Bytes` 载荷 | 返回给客户端、写入文件，或交给解码器 |
-| `info.format` | 本次响应的瓦片格式 | 选择 MVT、图片或其他格式的处理路径 |
-| `info.encoding` | 本次载荷的压缩编码 | 设置响应编码或调用 `transport::decode` |
-| `last_modified` | 数据源提供的可选修改时间 | 构建应用层的缓存验证信息 |
+| `data` | `Bytes` 原始载荷 | 返回客户端、落盘或传入解码器 |
+| `info.format` | 瓦片格式 | 决定 `Content-Type` 或后续解析路径 |
+| `info.encoding` | 压缩编码 | 设置 `Content-Encoding` 或传入 `transport::decode` |
+| `last_modified` | 可选修改时间 | 辅助应用层缓存验证 |
 
-常用结果类型通过 `prelude` 导入。下面的完整函数按本次响应的编码解压瓦片载荷：
+按响应编码解压载荷：
 
 ```rust
 use maptile_core::prelude::*;
@@ -81,19 +83,19 @@ fn decoded_bytes(tile: &TileResponse) -> MaptileResult<Bytes> {
 }
 ```
 
-HTTP 示例根据完整瓦片的最终格式、编码和响应字节计算强 ETag，并处理 `If-None-Match`。部分结果使用 `Cache-Control: no-store`。 [HTTP 示例](../examples/archive_http.rs)
+### 运行 HTTP 与 WMTS 示例
 
-在仓库根目录启动示例，再访问 `http://127.0.0.1:3000/tilejson.json` 或 `/wmts.xml`：
+[`examples/archive_http.rs`](../examples/archive_http.rs) 演示内容协商、基于最终字节计算强 ETag、处理 `If-None-Match`（对 `Partial` 返回 `Cache-Control: no-store` 且不返回 304），以及发布 `/tilejson.json` 与 `/wmts.xml`：
 
 ```sh
 cargo run --locked --features pmtiles --example archive_http -- http://127.0.0.1:3000
 ```
 
-参数是应用配置的可信公开 origin。示例只监听 `127.0.0.1:3000`，使用与 CLI 相同的目录和归档。也可以在 origin 后传入其他 PMTiles 路径。在应用中接入时，按服务配置补充鉴权，并使 WMTS 声明与瓦片输出一致。 [WMTS 元数据示例](rendering.md#生成-wmts-元数据)
+第一个参数为可信公开 origin，可选第二个参数指定其他 PMTiles 文件路径。示例固定监听 `127.0.0.1:3000`，WMTS 生成细节见 [生成 WMTS 元数据](rendering.md#生成-wmts-元数据)。
 
-## 后续任务
+## 下一步
 
-- 接入 MBTiles、PostGIS、CQL2 或组合图层：阅读[数据源与查询](sources.md)。
-- 从 GeoParquet 或 FlatGeobuf 生成 MVT：阅读[GeoParquet 与本地矢量](geoparquet.md)。
-- 生成静态地图和栅格图片：阅读[样式与渲染](rendering.md)。
-- 选择依赖组合并运行检查：阅读[功能开关](features.md)和[开发与构建](development.md)。
+- 接入 MBTiles、PostGIS、CQL2 或 MVT 组合：[数据源与查询](sources.md)
+- 从 GeoParquet / FlatGeobuf 动态切片：[GeoParquet 与 FlatGeobuf](geoparquet.md)
+- 样式管理、MapLibre Native 出图与 COG/STAC：[地图与栅格渲染](rendering.md)
+- 选择 Cargo features 与配置构建环境：[功能开关](features.md) · [开发与构建](development.md)

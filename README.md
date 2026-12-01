@@ -1,53 +1,47 @@
 # maptile-core
 
-`maptile-core` 是用于构建地图瓦片服务与静态地图应用的 Rust 组件库。应用通过 `CatalogService` 发布版本化的数据源目录，再由 `TileStack` 统一读取瓦片归档、数据库和栅格数据。按需启用 Cargo features，可接入 PostGIS 动态矢量切片、GeoParquet 与本地矢量数据处理、COG 栅格切片和 MapLibre Native 渲染。
+`maptile-core` 是面向地图瓦片服务与静态地图渲染的 Rust 核心库。应用通过 `CatalogService` 发布版本化数据源目录，经 `TileStack` 统一读取归档、数据库与栅格数据；按需启用 Cargo features 可接入 PostGIS 动态矢量切片、GeoParquet 与 FlatGeobuf 处理、COG/STAC 栅格切片以及 MapLibre Native 渲染。
 
-## 核心能力
+默认 features 为空，仅包含版本化目录、瓦片读取栈、严格 MVT 组合、CQL2 过滤、字节计权缓存以及样式与渲染请求类型。鉴权、HTTP 路由、表示协商、ETag 计算和公开地址配置由上层应用负责。
 
-| 使用场景 | 提供的能力 | 接入入口 |
+## 能力矩阵
+
+| 场景 | 能力 | 文档 |
 | --- | --- | --- |
-| 发布已有瓦片 | 读取本地、HTTP 和对象存储中的 PMTiles，以及本地 MBTiles；获取瓦片与 TileJSON 元数据 | [数据源与查询](docs/sources.md) |
-| 从数据库生成矢量瓦片 | PostGIS 表动态生成 MVT，调用 PostgreSQL 瓦片函数，按属性与空间范围查询 | [PostgreSQL 接入](docs/sources.md#postgresql-与-postgis) |
-| 从矢量文件生成瓦片 | GeoParquet 动态切片、FlatGeobuf 直接切片及转换 | [GeoParquet 与本地矢量](docs/geoparquet.md) |
-| 发布遥感与栅格数据 | COG 动态切片、波段与色带处理、原始像元查询、STAC 检索与镶嵌 | [样式与渲染](docs/rendering.md) |
-| 生成地图图片 | MapLibre Native 渲染、静态地图、标记与路径叠加、PNG/JPEG/WebP 输出 | [地图图片渲染](docs/rendering.md#从样式生成地图图片) |
-| 组织服务运行 | 目录快照、MVT 组合、字节计权缓存、文件发现和缓存指标 | [架构与生命周期](docs/architecture.md) |
+| 瓦片归档 | 本地、HTTP 与对象存储 PMTiles v3；本地 MBTiles；TileJSON 元数据 | [数据源与查询](docs/sources.md) |
+| 数据库矢量切片 | PostGIS 表动态生成 MVT、PostgreSQL 瓦片函数、CQL2 属性与空间过滤 | [PostgreSQL 与 PostGIS](docs/sources.md#postgresql-与-postgis) |
+| 矢量文件切片 | GeoParquet 与本地 FlatGeobuf 动态切片、格式转换、预编码 Parquet 归档 | [GeoParquet 与 FlatGeobuf](docs/geoparquet.md) |
+| 遥感与栅格 | COG 动态切片、波段与色带样式、像元点查、STAC 检索与固定镶嵌 | [地图与栅格渲染](docs/rendering.md) |
+| 地图出图 | MapLibre Native 静态图与瓦片渲染、路径/标记叠加、PNG/JPEG/WebP 输出 | [从样式生成地图图片](docs/rendering.md#从样式生成地图图片) |
+| 运行治理 | 原子目录快照、多源 MVT 组合、字节预算缓存、目录发现与 Prometheus 指标 | [架构与生命周期](docs/architecture.md) |
 
-默认 features 为空。默认构建提供版本化目录、瓦片读取栈、严格 MVT 组合、CQL2、缓存及样式和渲染请求类型。HTTP 应用负责表示协商、最终字节的 ETag 和 TileJSON、WMTS 的公开地址。 [功能开关](docs/features.md) · [HTTP 示例](examples/archive_http.rs)
+## 环境与获取
 
-## 获取代码
+仓库通过 [rust-toolchain.toml](rust-toolchain.toml) 锁定 Rust 1.98.1，通过 [Cargo.lock](Cargo.lock) 锁定依赖。基础构建需要 Rust 工具链与本机 C/C++ 编译器，可选后端依赖见 [开发与构建](docs/development.md)。
 
 ```sh
 git clone https://github.com/mapseekai/maptile-core.git
 cd maptile-core
-```
-
-仓库使用 [rust-toolchain.toml](rust-toolchain.toml) 固定 Rust 1.98.1，并通过 [Cargo.lock](Cargo.lock) 固定依赖解析结果。构建前准备 Rust 工具链和 C/C++ 编译工具；各可选后端的环境要求见[开发与构建](docs/development.md)。
-
-```sh
 rustup show active-toolchain
-cargo --version
 ```
 
 ## 快速开始
 
-仓库提供一个可直接运行的[PMTiles 读取示例](examples/read_pmtiles.rs)：
+运行内置的 [PMTiles 读取示例](examples/read_pmtiles.rs)：
 
 ```sh
 cargo run --locked --features pmtiles --example read_pmtiles
 ```
 
-示例打开仓库内的合成 PMTiles 归档，发布目录，通过默认 `TileStack` 读取 `0/0/0`。预期输出：
+示例打开仓库自带的合成归档，发布目录并通过 `TileStack` 读取 `0/0/0`，输出：
 
 ```text
 sample 0/0/0: 14 bytes (Mvt, Uncompressed)
 ```
 
-这个合成载荷用于验证文件读取与缓存接入。使用业务地图时，将路径和坐标替换为自己归档中的瓦片。完整步骤见[读取第一张瓦片](docs/getting-started.md)。
+### 在项目中使用
 
-### 在 Rust 项目中接入
-
-通过 Git 依赖或本地 path 依赖使用本库：
+在 `Cargo.toml` 中添加依赖（生产环境建议以 `rev` 固定提交）：
 
 ```toml
 [dependencies]
@@ -55,7 +49,7 @@ maptile-core = { git = "https://github.com/mapseekai/maptile-core.git", features
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-在交付项目中，可用 `rev` 固定经过验证的 Git 提交。以下示例读取调用方准备的 PMTiles 文件：
+最小读取代码：
 
 ```rust
 use maptile_core::prelude::*;
@@ -77,35 +71,35 @@ async fn main() -> MaptileResult<()> {
     let mut update = catalog.catalog().update();
     update.put(Arc::new(source))?;
     catalog.catalog().publish(update)?;
+
     let stack = TileStack::builder(catalog).build();
-    let result = stack
+    let outcome = stack
         .read(ReadTarget::new("basemap", "public").at(TileCoord { z: 0, x: 0, y: 0 }))
         .await?;
-    if let Some(tile) = result.tile() {
+    if let Some(tile) = outcome.tile() {
         println!("{} bytes, {:?}", tile.data.len(), tile.info);
     }
     Ok(())
 }
 ```
 
-`TileOutcome` 区分无瓦片、完整瓦片和部分结果。`TileResponse` 携带本次实际格式和压缩编码。示例使用固定的 `public` 可见范围；多租户应用必须先鉴权，再为每个授权范围选择隔离的 scope。
+`TileOutcome` 区分无瓦片（`NoTile`）、完整瓦片（`Present`）和组合降级（`Partial`）；`TileResponse` 携带实际格式与压缩编码。多租户场景必须先鉴权，再按授权边界传入隔离的 `scope`。完整接入与 HTTP 适配见 [快速开始](docs/getting-started.md) 和 [HTTP 示例](examples/archive_http.rs)。
 
 ## 文档导航
 
-从[文档首页](docs/README.md)按任务选择阅读路径：
+完整索引见 [docs/README.md](docs/README.md)：
 
-- [读取第一张瓦片](docs/getting-started.md)：运行示例、接入自己的文件、处理响应。
-- [功能开关](docs/features.md)：选择 Cargo features 及其依赖组合。
-- [数据源与查询](docs/sources.md)：归档、数据库、过滤、组合与数据更新。
-- [GeoParquet 与本地矢量](docs/geoparquet.md)：本地与远程数据、动态切片、格式导入和资源预算。
-- 地图样式、栅格样式、图片渲染和应用侧的 WMTS 示例见[样式与渲染](docs/rendering.md)。
-- [架构与生命周期](docs/architecture.md)：模块职责、缓存身份、数据源关闭和应用集成。
-- [开发与构建](docs/development.md)：环境准备、测试、Rustdoc 和原生渲染构建。
-- [从 0.3 迁移](docs/migration-0.3.md)：迁移数据源、组合和 HTTP 适配。
+- [快速开始](docs/getting-started.md)：运行示例、接入自有归档、处理响应与 HTTP 适配。
+- [功能开关](docs/features.md)：Cargo features 列表、依赖边界与常用组合。
+- [数据源与查询](docs/sources.md)：PMTiles、MBTiles、PostGIS、CQL2、MVT 组合与版本更新。
+- [GeoParquet 与 FlatGeobuf](docs/geoparquet.md)：DuckDB 扩展、本地/远程矢量切片、资源预算与预编码 Parquet。
+- [地图与栅格渲染](docs/rendering.md)：样式管理、MapLibre Native 出图、COG/STAC/OutDB 与 WMTS 示例。
+- [架构与生命周期](docs/architecture.md)：模块职责、读取管线、缓存键、并发额度、目录发布与观测。
+- [开发与构建](docs/development.md)：原生依赖、测试矩阵、PostGIS 集成与 MapLibre Native 编译。
+- [性能基准与压测](docs/benchmarks.md)：缓存、导出、组合解码、WKB 编码与渲染基准复现方式。
+- [从 0.3 迁移](docs/migration-0.3.md)：0.3 旧接口到 `CatalogService` / `TileStack` 的映射表。
 
-## 构建与参与
-
-常规检查入口如下，更多组合与外部测试环境见[开发与构建](docs/development.md)：
+## 常规验证与贡献
 
 ```sh
 cargo fmt --all --check
@@ -114,10 +108,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo doc --locked --no-deps
 ```
 
-通过 [GitHub Issues](https://github.com/mapseekai/maptile-core/issues) 提交问题或功能建议。提交 PR 时，请说明使用场景、启用的 features、复现步骤和验证结果；涉及公共 API 的修改应同步示例与文档。开发约定见 [AGENTS.md](AGENTS.md)。
+通过 [GitHub Issues](https://github.com/mapseekai/maptile-core/issues) 反馈问题，通过 [GitHub Pull Requests](https://github.com/mapseekai/maptile-core/pulls) 提交 PR。提交 PR 时注明启用的 features、复现步骤与验证命令；修改公共 API 时同步更新示例与文档。开发规范见 [AGENTS.md](AGENTS.md)。
 
-## 许可与来源
+## 许可证
 
-项目自有代码采用 [MIT 许可证](LICENSE)。部分实现参考或改编自 Martin 与 tileserver-rs；版权归属、许可文本和原生渲染分发要求见[第三方声明](docs/third-party-notices.md)。
-
-本项目从 MapSeek 的瓦片核心库提取，来源记录见[独立项目来源](docs/EXTRACTION.md)，版本迁移信息见[历史变更记录](docs/CHANGELOG.md)。
+项目自有代码采用 [MIT 许可证](LICENSE)。部分实现参考或改编自 Martin、tileserver-rs 与 MapLibre Native，版权归属及分发要求见 [第三方声明](docs/third-party-notices.md)。版本变更见 [CHANGELOG](docs/CHANGELOG.md)。
