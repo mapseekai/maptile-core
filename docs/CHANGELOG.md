@@ -2,7 +2,7 @@
 
 记录各版本的主要变更与破坏性迁移说明。现行 API 与 feature 组合见 [README](../README.md)。
 
-## 未发布
+## 0.4.0 — 2026-12-01
 
 ### 破坏性变更
 
@@ -10,6 +10,7 @@
 - **严格 MVT 组合**：以 `CompositeDeclaration` 取代 `CompositeSource`、`LazyCompositeSource`、`sources::mvt::merge` 与 `parse_composite_id_list`。发布期校验环、重复叶子与深度上限；临时逗号组合自动去除成员首尾空白。详见 [组合多个 MVT 源](sources.md#组合多个-mvt-源)。
 - **数据源版本与缓存所有权**：`TileSource::content_version()` 成为必填方法，移除 `clone_source` 与向下转型用的 `Any` 超特征。`CatalogService` 统一管理瓦片缓存，移除 PostgreSQL 表源与函数源的 `with_cache` / `set_cache` / `cache`；`PostgresFunctionSource::open` 拒绝非禁用的 `cache_zoom` 并返回 `MaptileError::Config`。详见 [自定义数据源与内容版本](sources.md#自定义数据源与内容版本) 与 [缓存身份与预算](architecture.md#缓存身份与预算)。
 - **所有权精简**：`PostgresTableSource::with_allowed_columns` 改为直接接收 `HashSet<String>`；`TileCacheKey::new` 改为直接接收字符串字面量或 `SourceId`。
+- **栅格样式**：`EffectiveStyle` 改用 `tile_size()` 和 `format()` 读取瓦片边长与输出格式。要更改这些值，请更新样式文档中的 `raster:tile` 并重新构造样式。
 - **样式与 WMTS**：`rewrite_style_for_native` 改为接收 `&CatalogSnapshot`；样式列表改用 `styles::snapshot`。WMTS XML 生成移出核心库，参考实现见 [`examples/archive_http/wmts.rs`](../examples/archive_http/wmts.rs)。
 - **移除内置字体与精灵图**：本地字体/精灵图存储、发现与生成器移出核心库；样式与渲染继续支持外部 glyph/sprite URL。
 - **远程 GeoParquet 版本强制**：以 `open_immutable_http`、`open_immutable_s3`、`open_http_at_etag` 取代回环 HTTP 服务、`open_http_with_client` 与 `open_object_store`；未限定版本的 `open_http`、`open_http_with_headers`、`open_s3` 返回 `Unsupported`。详见 [固定远程对象版本](geoparquet.md#固定远程对象版本)。
@@ -22,17 +23,21 @@
 
 ### 新增
 
+- **本地矢量源**：通过 DuckDB 读取本地 GeoParquet 与 FlatGeobuf 并生成矢量瓦片，支持离线将 FlatGeobuf 转换为 GeoParquet。详见 [GeoParquet 与 FlatGeobuf](geoparquet.md)。
 - **PMTiles 共享叶目录缓存**：支持跨多个 PMTiles 源注入共享 `PmtDirectoryCache`，见 [PMTiles 与 MBTiles](sources.md#pmtiles-与-mbtiles)。
+- **MLT 转码**：新增带并发上限的异步 MLT 转码。
 - **并发额度配置入口**：新增一次性进程级配置 `transport::configure_blocking_concurrency`、`sources::configure_request_concurrency`（`agtiff`）与 `sources::raster_coverage::configure_concurrency`（`agtiff`）；主要公开类型补齐 `Debug` 与 `#[must_use]`。
 - **链路追踪**：在线读取与后端执行接入结构化 `tracing` span，见 [错误与观测](architecture.md#错误与观测)。
 
 ### 改进与修复
 
+- **驱动生命周期**：单瓦片在线读取和导出会话只固定目标所需的条目，无关数据源可以独立退役。修复撤销与关闭时驱动析构或停止回调重入导致的死锁。
+- **栅格切片与覆盖**：PostGIS OutDB 的单资产与多资产路径均按 Raster Style 确定瓦片尺寸与输出格式。原生渲染入口拒绝零尺寸请求，COG 覆盖查询在读取前校验输入。
 - **WKB→MVT 与 geozero 0.15**：改用 `geozero 0.15`（`prost 0.14`）编码 MVT 与计算 `wkb_bbox`，支持 EWKB、3D 与 `GeometryCollection`；调用前增加无分配结构预检（16 MiB 上限、最多 64 层嵌套），拦截截断、尾随字节、虚假计数与空环下溢。回归测试见 [`tests/wkb_mvt.rs`](../tests/wkb_mvt.rs)，基准见 [`benches/wkb_mvt_compare.rs`](../benches/wkb_mvt_compare.rs)。
 - **PostgreSQL TLS 与输入边界**：显式使用 rustls `ring` provider；TCP `prefer` 真实尝试 TLS 且证书校验失败不降级。PostgreSQL 表/函数/OutDB 与 DuckDB 统一拒绝非法 XYZ 与非有限 `bbox`；OutDB 与函数源统一标识符转义，支持合法双引号名称；表源普通、批量与过滤路径均保留 MVT buffer 内合法边界要素。
 - **固定镶嵌与文件身份**：`MosaicSource` 先按成员 WGS84 范围正面积相交筛选候选再应用 64 资产限制，并将归一化范围纳入内容版本。FlatGeobuf Unix 版本纳入完整 `FileStamp`；MBTiles 相对路径在打开时固定为绝对别名路径。
 - **DuckDB 取消与编码预算**：DuckDB/GeoParquet 中断句柄由局部 guard 加锁串行管理并在连接释放前解绑；远程打开取消联动 DuckDB interrupt。`to_png_async` / `to_jpeg_async` / `to_webp_async` 接入共享阻塞任务额度；PNG/WebP 对 1/3/4 波段保留 mask 透明度。
-- **样式、Watcher 与发现校验**：本地样式读取限制 16 MiB 并通过非阻塞句柄校验拒绝目录与 FIFO；`rewrite_urls` 将 `?`/`&` 后缀合并至 `#fragment` 前；`SourceWatcher` 增加 300 ms 窗口尾沿补发与队列上限；`SourceCatalog::reconcile` 拒绝重复源 ID 或工厂 ID 不匹配。
+- **样式、Watcher 与发现校验**：本地样式读取限制 16 MiB 并通过非阻塞句柄校验拒绝目录与 FIFO，`rewrite_urls` 将 `?`/`&` 后缀合并至 `#fragment` 前。`SourceWatcher` 增加 300 ms 窗口尾沿补发与队列上限。源发现保留底层 I/O 错误，`SourceCatalog::reconcile` 拒绝重复源 ID 或工厂 ID 不匹配。
 
 ## 0.3.0 — 2026-05-05
 

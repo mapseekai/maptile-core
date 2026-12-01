@@ -1,6 +1,6 @@
 # 从 0.3 迁移
 
-将 0.3 应用迁移到基于 `CatalogService` 与 `TileStack` 的版本化目录模型。以下覆盖 Cargo features、API 替换、读取组合与 HTTP 适配变更。
+将 0.3 应用升级到 0.4 时，请迁移到基于 `CatalogService` 与 `TileStack` 的版本化目录模型。以下覆盖 Cargo features、API 替换、读取组合与 HTTP 适配变更。
 
 ## 1. 显式启用后端 Features
 
@@ -29,6 +29,7 @@
 | `WmtsService` / `WmtsLayer` / `build_capabilities` | 移至应用层实现，参考 [`examples/archive_http/wmts.rs`](../examples/archive_http/wmts.rs) |
 | `PostgresTableSource::with_allowed_columns` | 直接传入 `HashSet<String>`，不再包装 `Arc` |
 | `TileCacheKey::new` | 直接传入字符串字面量或 `SourceId` |
+| `EffectiveStyle` 的 `tile_size` / `format` 字段 | 调用 `tile_size()` 和 `format()` 读取。更新样式文档中的 `raster:tile` 并重新构造样式以修改这些值 |
 
 ## 3. 读取管线与组合调整
 
