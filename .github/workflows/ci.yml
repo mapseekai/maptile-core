@@ -225,6 +225,8 @@ jobs:
           toolchain: "1.98.1"
       - name: Exercise file identity, positional I/O and SQLite snapshots
         run: cargo test --locked --features pmtiles,mbtiles --test pmtiles_local --test mbtiles --test control --test service
+      - name: Install the DirectX Shader Compiler
+        uses: maplibre/mln-rs/.github/actions/setup-windows-dxc@ceb8cd82f46dca9a4b487c3fc431a7c9519ff806 # v0.0.21
       - name: Render vector and raster pixels on Direct3D 12
         run: cargo test --locked --features render --test render_native renders_managed_vector_and_raster_fixture_pixels_as_png_tile -- --exact
 

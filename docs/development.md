@@ -23,6 +23,7 @@ cargo --version
 | `render`（macOS） | Xcode Command Line Tools 与支持 Metal 的设备 | 离屏 Metal 后端 |
 | `render`（Linux） | 平台编译工具、Vulkan loader 与驱动 | 默认 Vulkan 后端 |
 | `render-opengl`（Linux） | 平台编译工具与 EGL/OpenGL ES 驱动 | Linux 离屏 OpenGL 后端 |
+| `render`（Windows） | Direct3D 12 设备与 DirectX Shader Compiler（DXC） | 离屏 D3D12 后端，运行时编译着色器 |
 
 **GDAL 版本限制**：GDAL 3.13 变更了字节类型名与栅格 I/O 参数结构，当前 `gdal 0.19` 绑定无法编译。在 macOS 使用 GDAL 3.12 时，须确保 `GDAL_HOME` 与 `PKG_CONFIG_PATH` 指向同一安装，并通过 `pkg-config --modversion gdal` 确认版本。
 
@@ -67,7 +68,9 @@ DATABASE_URL="postgres://..." cargo test --locked --features postgres \
 
 ## 原生渲染构建
 
-`render` 使用 crates.io 上的 `mln-rs 0.0.21`。在 macOS 上使用 Metal，在 Linux 上默认使用 Vulkan。Linux 也可以显式选择 EGL/OpenGL，在无显示器的环境中使用 Mesa 软件渲染。
+`render` 使用 crates.io 上的 `mln-rs 0.0.21`。macOS 使用 Metal，Windows 使用 Direct3D 12，Linux 默认使用 Vulkan。Linux 也可以显式选择 EGL/OpenGL，在无显示器的环境中使用 Mesa 软件渲染。
+
+分发 Windows 应用时，将匹配进程架构的 `dxcompiler.dll` 放在可执行文件旁。DXC 1.8.2502 起可自行签名，使用更早版本时还需放入配套的 `dxil.dll`。[微软 DXC 发行包](https://github.com/microsoft/DirectXShaderCompiler/releases)
 
 ```sh
 cargo test --locked --features render --test render_native

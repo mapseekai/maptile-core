@@ -19,7 +19,7 @@
 | `zstd` | Zstandard 传输编解码 | 原生 `zstd` |
 | `mlt` | MVT ↔ MLT 有界转码 | `mlt-core`、`geo-types`；拒绝未知 MLT 帧或混合属性类型 |
 | `metrics` | Prometheus 缓存请求计数 | 注册至默认 Prometheus registry |
-| `render` | mln-rs 渲染池与覆盖物绘制 | macOS 用 Metal，Linux 默认用 Vulkan |
+| `render` | mln-rs 渲染池与覆盖物绘制 | macOS 用 Metal，Windows 用 Direct3D 12，Linux 默认用 Vulkan |
 | `render-opengl` | Linux OpenGL 渲染后端 | 隐含 `render`；不支持 macOS |
 | `render-bench` | 原生渲染器生命周期计数（仅基准） | 隐含 `render` |
 
