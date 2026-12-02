@@ -150,7 +150,7 @@ impl AsyncCogSource {
                 .to_hex();
         let mut builder = CogReader::builder().snapshot_policy(SnapshotPolicy::RequireValidator);
         if let Some(cache) = cfg.block_cache {
-            builder = builder.block_cache(cache);
+            builder = builder.block_cache(cache.as_ref().clone());
         }
 
         let (reader, snapshot) = match cfg.source {
@@ -231,7 +231,7 @@ impl AsyncCogSource {
         Ok(Self {
             id: cfg.id,
             tj,
-            jobs: ReaderJobs::new(reader.cpu_limiter()),
+            jobs: ReaderJobs::new(reader.cpu_limiter().clone()),
             reader,
             tiler,
             cache_zoom: cfg.cache_zoom.unwrap_or_default(),
@@ -398,7 +398,7 @@ impl TileSource for AsyncCogSource {
                 coord_crs: coord_crs.to_string(),
                 bidx: query.bidx.clone(),
                 values: value.values,
-                valid: value.valid,
+                valid: value.is_valid,
                 outside: false,
             }),
             None => Ok(RasterPointResponse {

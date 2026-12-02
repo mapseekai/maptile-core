@@ -110,10 +110,8 @@ jobs:
             ~/.cargo/registry/cache
             target
           key: cargo-${{ runner.os }}-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
-      - name: Check formatting and native source helper
-        run: |
-          cargo fmt --all --check
-          bash scripts/ci/maptile-render-cargo_test.sh
+      - name: Check formatting
+        run: cargo fmt --all --check
       - name: Prepare signed DuckDB extensions
         if: matrix.name == 'duckdb'
         run: cargo run --locked --features duckdb --example geoparquet_extensions -- --install
@@ -139,6 +137,8 @@ jobs:
         include:
           - name: default
             features: ""
+          - name: render-duckdb
+            features: render,duckdb
           - name: pmtiles
             features: pmtiles,cloud,zstd
           - name: mbtiles
@@ -198,10 +198,17 @@ jobs:
             echo "RUSTFLAGS=$rpath"
             echo "RUSTDOCFLAGS=$rpath"
           } >> "$GITHUB_ENV"
+      - name: Prepare signed DuckDB extensions
+        if: matrix.name == 'render-duckdb'
+        run: cargo run --locked --features duckdb --example geoparquet_extensions -- --install
       - name: Assert feature boundaries
         run: bash scripts/ci/check-feature-dependencies.sh "$FEATURES"
       - name: Test
+        if: matrix.name != 'render-duckdb'
         run: cargo test --locked --features "$FEATURES"
+      - name: Exercise Metal pixels and GeoParquet together
+        if: matrix.name == 'render-duckdb'
+        run: cargo test --locked --features "$FEATURES" -- --test-threads=1
       - name: Clippy
         run: cargo clippy --locked --all-targets --features "$FEATURES" -- -D warnings
 
@@ -218,12 +225,24 @@ jobs:
           toolchain: "1.98.1"
       - name: Exercise file identity, positional I/O and SQLite snapshots
         run: cargo test --locked --features pmtiles,mbtiles --test pmtiles_local --test mbtiles --test control --test service
+      - name: Render vector and raster pixels on Direct3D 12
+        run: cargo test --locked --features render --test render_native renders_managed_vector_and_raster_fixture_pixels_as_png_tile -- --exact
 
-  native-opengl:
-    name: Linux OpenGL renderer
+  linux-render:
+    name: Linux ${{ matrix.backend }} renderer and DuckDB
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: Vulkan
+            features: render,duckdb
+          - backend: EGL
+            features: render-opengl,duckdb
     env:
+      FEATURES: ${{ matrix.features }}
+      XDG_RUNTIME_DIR: /tmp/maptile-xdg
       EGL_PLATFORM: surfaceless
       LIBGL_ALWAYS_SOFTWARE: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -236,9 +255,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@0176485ebe2f605bde554dd99f804beeaf7db3e2
         with:
           toolchain: "1.98.1"
-      - name: Install EGL and native dependencies
+      - name: Install Mesa headless drivers
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev libglfw3-dev libuv1-dev libicu-dev libpng-dev libjpeg-dev libwebp-dev libcurl4-openssl-dev
-      - name: Run library tests and render native fixture images
-        run: bash scripts/ci/maptile-render-cargo.sh test --locked --features render-opengl --lib --test render_native -- --test-threads=1
+          sudo apt-get install --yes --no-install-recommends libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 libvulkan1 mesa-vulkan-drivers
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+      - name: Prepare signed DuckDB extensions
+        run: cargo run --locked --features duckdb --example geoparquet_extensions -- --install
+      - name: Exercise native pixels, resource loading and GeoParquet together
+        run: cargo test --locked --features "$FEATURES" --lib --test render_native -- --test-threads=1

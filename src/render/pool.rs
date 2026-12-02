@@ -1,14 +1,13 @@
-//! Fixed worker pool for thread-affine MapLibre Native renderers.
+//! Fixed worker pool for offscreen MapLibre renders.
 //!
 //! Each named OS thread constructs, uses, resets, and drops its own renderer
 //! state. Callers submit work through one shared bounded queue, which provides
 //! backpressure while allowing idle workers to pick up any request.
 
 use crate::error::{MaptileError, MaptileResult};
-use crate::render::native::MapLibreRenderer;
-use crate::render::types::{RenderRequest, RenderedImage};
+use crate::render::native::{MapLibreRenderer, SharedResourceProvider, create_runtime};
+use crate::render::{RenderRequest, RenderedImage, ResourceProvider};
 use std::any::Any;
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::thread::{self, JoinHandle};
 
@@ -64,7 +63,11 @@ impl PoolConfig {
 trait RenderBackend: 'static {
     type Output: Send + 'static;
 
-    fn render(&mut self, request: &RenderRequest) -> MaptileResult<Self::Output>;
+    fn render(
+        &mut self,
+        request: &RenderRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> MaptileResult<Self::Output>;
     fn reset(&mut self);
 }
 
@@ -100,7 +103,9 @@ fn worker_loop<B: RenderBackend>(
                     continue;
                 }
                 let _keepalive = job.keepalive;
-                let result = catch_unwind(AssertUnwindSafe(|| backend.render(&job.request)));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    backend.render(&job.request, &|| job.response.is_closed())
+                }));
                 match result {
                     Ok(result) => {
                         let _ = job.response.send(result);
@@ -149,9 +154,6 @@ impl<O: Send + 'static> WorkerGroup<O> {
             }
             drop(sender);
         }
-        // This synchronous join preserves same-thread native destruction. It
-        // can still wait indefinitely if an in-flight native call never
-        // returns; there is no safe detach/cancel workaround for that case.
         for handle in self.handles.drain(..) {
             if let Err(worker_panic) = handle.join() {
                 tracing::error!(
@@ -210,37 +212,34 @@ where
 
 struct WorkerState {
     default_size: (u32, u32),
-    renderers: HashMap<u8, MapLibreRenderer>,
+    runtime: mln_rs::Runtime,
+    provider: Option<SharedResourceProvider>,
+    renderer: Option<MapLibreRenderer>,
 }
 
 impl RenderBackend for WorkerState {
     type Output = RenderedImage;
 
-    fn render(&mut self, request: &RenderRequest) -> MaptileResult<Self::Output> {
-        if request.isolate_native_state {
-            // A scoped asset render owns its glyph/sprite atlas and resource
-            // callbacks until completion. Drop them on this same worker thread.
-            // Pixel caching is handled above the renderer, after live permission checks.
-            let mut renderer =
-                MapLibreRenderer::new(request.width, request.height, f32::from(request.scale))?;
-            return renderer.render(request);
-        }
-        if !self.renderers.contains_key(&request.scale) {
-            let renderer = MapLibreRenderer::new(
-                self.default_size.0,
-                self.default_size.1,
-                f32::from(request.scale),
-            )?;
-            self.renderers.insert(request.scale, renderer);
-        }
-        self.renderers
-            .get_mut(&request.scale)
-            .expect("renderer was inserted for the requested scale")
-            .render(request)
+    fn render(
+        &mut self,
+        request: &RenderRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> MaptileResult<Self::Output> {
+        let pixel_ratio = f32::from(request.scale);
+        let renderer = match &mut self.renderer {
+            Some(renderer) => renderer,
+            slot @ None => slot.insert(MapLibreRenderer::with_runtime(
+                self.default_size,
+                pixel_ratio,
+                self.runtime.clone(),
+                self.provider.clone(),
+            )?),
+        };
+        renderer.render_encoded(request, pixel_ratio, Some(is_cancelled))
     }
 
     fn reset(&mut self) {
-        self.renderers.clear();
+        self.renderer = None;
     }
 }
 
@@ -256,14 +255,34 @@ impl std::fmt::Debug for RendererPool {
 
 impl RendererPool {
     pub fn new(cfg: PoolConfig) -> MaptileResult<Self> {
+        Self::build(cfg, None)
+    }
+
+    /// Build a pool whose workers share one provider for their network resources.
+    ///
+    /// Each isolated job gets its own runtime and resource cache. The
+    /// provider may receive callbacks concurrently, including from isolated jobs.
+    /// Local file, asset and archive URLs use the engine's built-in loaders.
+    /// Use trusted styles and source metadata, or isolate the rendering process.
+    pub fn with_resource_provider(
+        cfg: PoolConfig,
+        provider: impl ResourceProvider,
+    ) -> MaptileResult<Self> {
+        Self::build(cfg, Some(SharedResourceProvider::new(provider)))
+    }
+
+    fn build(cfg: PoolConfig, provider: Option<SharedResourceProvider>) -> MaptileResult<Self> {
         let validated = cfg.validated()?;
         let default_size = cfg.default_size;
+        let runtime = create_runtime(provider.clone())?;
         let workers = spawn_worker_group(
             validated.worker_count,
             validated.queue_capacity,
             move |_| WorkerState {
                 default_size,
-                renderers: HashMap::new(),
+                runtime: runtime.clone(),
+                provider: provider.clone(),
+                renderer: None,
             },
         )?;
         Ok(Self { workers })
@@ -276,8 +295,8 @@ impl RendererPool {
             .await
     }
 
-    /// Apply a caller deadline across admission and execution. A running native call
-    /// keeps its worker and resources until it returns.
+    /// Apply a caller deadline across admission and execution. In-flight jobs
+    /// keep their worker and resources until native work and cleanup finish.
     pub async fn render_until(
         &self,
         request: RenderRequest,

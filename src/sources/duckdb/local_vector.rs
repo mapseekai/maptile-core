@@ -550,12 +550,22 @@ mod tests {
             String::new()
         };
         conn.execute_batch(&format!(
-            "COPY ({query}) TO {} (FORMAT GDAL, DRIVER {}{srs}{index})",
+            "SET geometry_always_xy = true; COPY ({query}) TO {} (FORMAT GDAL, DRIVER {}{srs}{index})",
             literal(path.to_str().unwrap()),
             literal(driver)
         ))
         .unwrap();
         path
+    }
+
+    fn assert_inside_point(feature: &mvt::proto::Feature) {
+        assert_eq!(feature.id, Some(1));
+        let [9, x, y] = feature.geometry.as_slice() else {
+            panic!("expected one MVT point");
+        };
+        let unzig = |n: u32| (n >> 1) as i32 ^ -(n as i32 & 1);
+        assert!((unzig(*x) - 455).abs() <= 1);
+        assert!((unzig(*y) - 662).abs() <= 1);
     }
 
     fn fgb_config(path: PathBuf) -> FlatGeobufSourceConfig {
@@ -605,7 +615,7 @@ mod tests {
         );
         let tile = mvt::decode(&direct.data).unwrap();
         assert_eq!(tile.layers[0].features.len(), 1);
-        assert_eq!(tile.layers[0].features[0].id, Some(1));
+        assert_inside_point(&tile.layers[0].features[0]);
         assert_eq!(tile.layers[0].name, "places");
         let filter = crate::filter::parse_cql2("label = 'inside'").unwrap();
         let query = TileQuery {
@@ -803,14 +813,8 @@ mod tests {
             ),
         );
         let source = FlatGeobufSource::open(fgb_config(mercator.clone())).unwrap();
-        assert_eq!(
-            mvt::decode(&source.get_tile(TILE, None).await.unwrap().data)
-                .unwrap()
-                .layers[0]
-                .features[0]
-                .id,
-            Some(1)
-        );
+        let tile = mvt::decode(&source.get_tile(TILE, None).await.unwrap().data).unwrap();
+        assert_inside_point(&tile.layers[0].features[0]);
         let mut cfg = fgb_config(mercator);
         cfg.query_options.max_tile_bytes = 1;
         assert!(matches!(

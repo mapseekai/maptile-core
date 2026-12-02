@@ -20,6 +20,7 @@ use std::sync::Mutex;
 use tokio::sync::{Notify, Semaphore};
 
 const TILE: TileCoord = TileCoord { z: 2, x: 2, y: 1 };
+const ROW_GROUP_ROWS: usize = 2048;
 
 #[tokio::test]
 async fn flatgeobuf_scan_keeps_a_projected_chord_and_empty_tiles() {
@@ -27,7 +28,7 @@ async fn flatgeobuf_scan_keeps_a_projected_chord_and_empty_tiles() {
     let path = dir.path().join("chord.fgb");
     let conn = spatial_connection(&GeoParquetQueryOptions::default()).unwrap();
     conn.execute_batch(&format!(
-        "COPY (SELECT 6::BIGINT AS id, ST_GeomFromText('LINESTRING(-170 -80,170 80)') AS geom) TO {} (FORMAT GDAL, DRIVER 'FlatGeobuf', SRS 'EPSG:4326', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX=YES')",
+        "SET geometry_always_xy = true; COPY (SELECT 6::BIGINT AS id, ST_GeomFromText('LINESTRING(-170 -80,170 80)') AS geom) TO {} (FORMAT GDAL, DRIVER 'FlatGeobuf', SRS 'EPSG:4326', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX=YES')",
         literal(path.to_str().unwrap())
     )).unwrap();
     let cfg = GeoParquetSourceConfig {
@@ -38,19 +39,21 @@ async fn flatgeobuf_scan_keeps_a_projected_chord_and_empty_tiles() {
         ..Default::default()
     };
     let source = GeometrySource::open_flatgeobuf(&cfg).unwrap();
-    let plan: String = conn
-        .prepare(&format!("EXPLAIN {}", source.query.sql))
+    let chord_tile = TileCoord { z: 4, x: 9, y: 6 };
+    let plan = explain_tile(&conn, &source, chord_tile);
+    let scan = plan["operator"]
+        .as_array()
         .unwrap()
-        .query_row(named_params! { "z": 4, "x": 9, "y": 6 }, |row| row.get(1))
-        .unwrap();
+        .iter()
+        .find_map(|node| plan_operator(node, "ST_READ"))
+        .expect("FlatGeobuf scan");
     assert!(
-        plan.contains("ST_READ") && !plan.contains("Filter (MinX, MinY, MaxX"),
-        "{plan}"
+        scan["extra_info"]
+            .get("Filter (MinX, MinY, MaxX, MaxY)")
+            .is_none(),
+        "{scan}"
     );
-    let tile = source
-        .read_tile(TileCoord { z: 4, x: 9, y: 6 }, None, None)
-        .await
-        .unwrap();
+    let tile = source.read_tile(chord_tile, None, None).await.unwrap();
     let tile = mvt::decode(&tile).unwrap();
     assert_eq!(tile.layers[0].features.len(), 1);
     assert_eq!(tile.layers[0].features[0].id, Some(6));
@@ -118,7 +121,9 @@ async fn genuine_geoparquet_projects_filters_and_preserves_properties_and_ids() 
 #[cfg(feature = "render")]
 #[tokio::test]
 async fn renders_with_a_live_geoparquet_source() {
-    use crate::render::{MapLibreRenderer, RenderFormat, RenderRequest};
+    use crate::render::{
+        MapLibreRenderer, RenderFormat, RenderRequest, ResourceRequest, ResourceResponse,
+    };
 
     let fixture = fixture_points(&[(10.0, 60.0)], false);
     let mut config = fixture.config();
@@ -129,18 +134,51 @@ async fn renders_with_a_live_geoparquet_source() {
     assert_eq!(tile.layers[0].features.len(), 1);
     assert_eq!(tile.layers[0].features[0].id, Some(1));
 
-    let style = include_str!("../../../testdata/render-style.json");
-    let mut request = RenderRequest::for_tile(style, 0, 0, 0, 1, RenderFormat::Png);
-    request.width = 64;
-    request.height = 48;
-    let mut renderer = MapLibreRenderer::new(64, 48, 1.0).unwrap();
+    let style = serde_json::json!({
+        "version": 8,
+        "sources": {"db": {"type": "vector", "minzoom": 2, "maxzoom": 2,
+            "tiles": ["https://fixture.invalid/{z}/{x}/{y}.pbf"]}},
+        "layers": [
+            {"id": "background", "type": "background", "paint": {"background-color": "#102030"}},
+            {"id": "places", "type": "circle", "source": "db", "source-layer": "places",
+             "paint": {"circle-color": "#ff0000", "circle-radius": 8}}
+        ]
+    });
+    let request = RenderRequest::for_tile(
+        style.to_string(),
+        TILE.z,
+        TILE.x,
+        TILE.y,
+        1,
+        RenderFormat::Png,
+    );
+    let mvt = Arc::new(before.to_vec());
+    let mut renderer = MapLibreRenderer::with_resource_provider(
+        request.width,
+        request.height,
+        1.0,
+        move |request: ResourceRequest| {
+            let data = (request.resource().url == "https://fixture.invalid/2/2/1.pbf")
+                .then(|| Arc::clone(&mvt));
+            request
+                .respond(ResourceResponse {
+                    no_content: data.is_none(),
+                    data,
+                    ..Default::default()
+                })
+                .unwrap();
+        },
+    )
+    .unwrap();
     let rendered = renderer.render(&request).unwrap();
     let pixels = image::load_from_memory_with_format(&rendered.bytes, image::ImageFormat::Png)
         .unwrap()
         .into_rgba8();
-    assert_eq!(pixels.dimensions(), (64, 48));
-    assert!(pixels.pixels().any(|pixel| pixel != pixels.get_pixel(0, 0)));
+    assert_eq!(pixels.dimensions(), (512, 512));
+    assert_eq!(pixels.get_pixel(57, 83).0, [255, 0, 0, 255]);
+    assert_eq!(pixels.get_pixel(5, 5).0, [16, 32, 48, 255]);
     assert_eq!(source.get_tile(TILE, None).await.unwrap().data, before);
+    assert_eq!(renderer.render(&request).unwrap().bytes, rendered.bytes);
     source.close().await.unwrap();
 }
 
@@ -235,6 +273,21 @@ async fn buffer_edge_world_edge_and_crossing_shapes_are_not_pruned() {
             "world edge buffer must not invert the envelope"
         );
     }
+
+    let wrapped = fixture_points(&[(181.0, 60.0), (-181.0, 60.0)], true);
+    let mut cfg = wrapped.config();
+    cfg.buffer = cfg.extent;
+    let covering = GeoParquetSource::open(cfg.clone()).unwrap();
+    cfg.trust_covering = false;
+    let exact = GeoParquetSource::open(cfg).unwrap();
+    for (x, id) in [(1, 1), (2, 2)] {
+        let xyz = TileCoord { z: 2, x, y: 1 };
+        let data = covering.get_tile(xyz, None).await.unwrap().data;
+        assert_eq!(data, exact.get_tile(xyz, None).await.unwrap().data);
+        let tile = mvt::decode(&data).unwrap();
+        assert_eq!(tile.layers[0].features.len(), 1);
+        assert_eq!(tile.layers[0].features[0].id, Some(id));
+    }
 }
 
 #[tokio::test]
@@ -314,29 +367,60 @@ async fn identifiers_paths_properties_and_limits_are_safe() {
 
 #[tokio::test]
 async fn pruning_reaches_parquet_statistics_and_does_not_change_tiles() {
-    let f = fixture_points(&[(10.0, 60.0), (20.0, 60.0)], true);
-    let with = GeometrySource::open(&f.config()).unwrap();
-    let without_fixture = fixture_points(&[(10.0, 60.0), (20.0, 60.0)], false);
-    let without = GeometrySource::open(&without_fixture.config()).unwrap();
+    let mut points = vec![(-100.0, -50.0); 2 * ROW_GROUP_ROWS];
+    points[0] = (10.0, 60.0);
+    let fixture = fixture_points(&points, true);
+    let mut cfg = fixture.config();
+    let with = GeometrySource::open(&cfg).unwrap();
+    cfg.trust_covering = false;
+    let without = GeometrySource::open(&cfg).unwrap();
     let tile = with.read_tile(TILE, None, None).await.unwrap();
     assert_eq!(tile, without.read_tile(TILE, None, None).await.unwrap());
-    let conn = spatial_connection(&f.config().query_options).unwrap();
-    let explain = |source: &GeometrySource| {
-        conn.prepare(&format!("EXPLAIN {}", source.query.sql))
-            .unwrap()
-            .query_row(named_params! {"z":2,"x":1,"y":3}, |r| r.get::<_, String>(1))
-            .unwrap()
+    let decoded = mvt::decode(&tile).unwrap();
+    assert_eq!(decoded.layers[0].features.len(), 1);
+    assert_eq!(decoded.layers[0].features[0].id, Some(1));
+
+    let conn = spatial_connection(&cfg.query_options).unwrap();
+    let scan = |source| {
+        let plan = explain_tile(&conn, source, TILE);
+        let query = &plan["query"];
+        assert_eq!(query["total_row_groups_to_scan"], 2);
+        (
+            query["total_row_groups_scanned"].as_u64().unwrap(),
+            query["total_bytes_scanned"].as_u64().unwrap(),
+        )
     };
-    let optimized = explain(&with);
-    let control = explain(&without);
+    let (groups, bytes) = scan(&with);
+    let (control_groups, control_bytes) = scan(&without);
+    assert_eq!(groups, 1);
+    assert_eq!(control_groups, 2);
     assert!(
-        optimized.contains("EMPTY_RESULT"),
-        "no statistics pruning: {optimized}"
+        bytes > 0 && bytes < control_bytes,
+        "{bytes} vs {control_bytes}"
     );
-    assert!(
-        control.contains("READ_PARQUET"),
-        "control must scan: {control}"
-    );
+}
+
+fn explain_tile(conn: &duckdb::Connection, source: &GeometrySource, xyz: TileCoord) -> Value {
+    let query = source.query.bind_tile(xyz, None, &source.fields).unwrap();
+    let plan: String = conn
+        .prepare(&format!("EXPLAIN (ANALYZE, FORMAT JSON) {}", query.sql))
+        .unwrap()
+        .query_row(
+            named_params! { "z": i32::from(xyz.z), "x": i64::from(xyz.x), "y": i64::from(xyz.y) },
+            |row| row.get(1),
+        )
+        .unwrap();
+    serde_json::from_str(&plan).unwrap()
+}
+
+fn plan_operator<'a>(node: &'a Value, operator: &str) -> Option<&'a Value> {
+    if node["name"] == operator {
+        return Some(node);
+    }
+    node["children"]
+        .as_array()?
+        .iter()
+        .find_map(|child| plan_operator(child, operator))
 }
 
 #[tokio::test]
@@ -653,7 +737,7 @@ async fn http_range_open_tile_and_close_do_not_materialize_the_object() {
              AND current_setting('force_download_threshold') = 0
              AND NOT current_setting('auto_fallback_to_full_download')
              AND NOT current_setting('unsafe_disable_etag_checks')
-             AND NOT current_setting('enable_http_logging')
+             AND NOT current_setting('enable_logging')
              AND current_setting('enable_server_cert_verification')
              AND current_setting('enable_curl_server_cert_verification')",
                     [],
@@ -1333,7 +1417,7 @@ fn fixture(rows: Vec<Option<Vec<u8>>>, crs: Option<Value>, covering: bool) -> Fi
     }
     let geo=serde_json::json!({"version":"1.1.0","primary_column":"geometry","columns":{"geometry":column}}).to_string();
     let props = WriterProperties::builder()
-        .set_max_row_group_row_count(Some(2048))
+        .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
         .set_key_value_metadata(Some(vec![KeyValue::new("geo".into(), geo)]))
         .build();
     let mut writer =

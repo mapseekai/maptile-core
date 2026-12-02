@@ -13,6 +13,9 @@
 
 use std::collections::HashSet;
 
+/// Parsed CQL2 expression from `martin-vendored-cql2`.
+///
+/// Use this re-export or [`parse_cql2`] when constructing a filter for maptile-core.
 pub use cql2::Expr as Cql2Expr;
 
 #[derive(thiserror::Error, Debug, Clone)]
@@ -34,8 +37,7 @@ pub const MAX_LITERAL_BYTES: usize = 1024;
 /// URL query map exposed to sources via `TileQuery::url_query`.
 pub type UrlQuery = std::collections::BTreeMap<String, String>;
 
-/// Parse CQL2 text or JSON. `cql2::Expr` implements `FromStr`, dispatching
-/// to `parse_json` / `parse_text` based on the leading character.
+/// Parse CQL2 text or JSON.
 ///
 /// Use the JSON form for application-generated filters containing user-provided
 /// strings, including values with single quotes. Call [`validate`] before

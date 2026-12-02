@@ -29,7 +29,7 @@ async fn opens_geotiff_and_queries_pixel_without_gdal() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("point.tif");
-    raster_fixture::write_world_tiff(&path, |_| 73);
+    raster_fixture::write_world_tiff(&path, |pixel| (pixel % 256) as u8);
     let source = AsyncCogSource::open(cog_config(CogObjectSource::Local(
         path.to_str().unwrap().into(),
     )))
@@ -45,7 +45,19 @@ async fn opens_geotiff_and_queries_pixel_without_gdal() {
         .await
         .unwrap();
     assert!(point.valid);
-    assert_eq!(point.values, vec![73.0]);
+    assert_eq!(point.values, [128.0]);
+
+    let point = source
+        .query_raster_point(&RasterPointQuery {
+            x: 500_000.0,
+            y: 0.0,
+            coord_crs: "EPSG:32631".into(),
+            bidx: vec![1],
+        })
+        .await
+        .unwrap();
+    assert!(point.valid);
+    assert_eq!(point.values, [130.0]);
 }
 
 #[tokio::test]

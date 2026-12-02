@@ -5,7 +5,7 @@ set -euo pipefail
 features=${1:-}
 case ",$features," in
     ,,)
-        forbidden='(zstd-sys|libsqlite3-sys|sqlx-sqlite|libduckdb-sys|duckdb|tokio-postgres|deadpool-postgres|postgres-types|proj-sys|gdal-sys|maplibre_native|maplibre_native_sys)'
+        forbidden='(zstd-sys|libsqlite3-sys|sqlx-sqlite|libduckdb-sys|duckdb|tokio-postgres|deadpool-postgres|postgres-types|proj-sys|gdal-sys|mln-rs(-[a-z0-9-]+)?)'
         libraries='lib(gdal|proj|sqlite3|zstd|duckdb|pq|maplibre)'
         ;;
     ,parquet-archive,)

@@ -1,4 +1,4 @@
-//! Explicit deployment/CI preparation for the embedded DuckDB version.
+//! Prepare the signed extensions for the DuckDB library linked by this application.
 //! The tile server never calls this installer on a request path.
 
 use duckdb::{Config, Connection};
@@ -23,11 +23,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::open_in_memory_with_flags(config)?;
     let version: String = conn.query_row("SELECT version()", [], |row| row.get(0))?;
     let platform: String = conn.query_row("PRAGMA platform", [], |row| row.get(0))?;
-    println!("Embedded DuckDB {version}, platform {platform}");
+    println!("DuckDB {version}, platform {platform}");
     if install {
-        // INSTALL selects the embedded version/platform, not a system CLI's
-        // version. Only the official core repository is used; DuckDB verifies
-        // the signature when loading. No unsigned-extension option is enabled.
+        // DuckDB selects the extension for this library's version and platform.
         conn.execute_batch("INSTALL spatial FROM core; INSTALL httpfs FROM core")?;
     }
     conn.execute_batch("LOAD parquet; LOAD spatial; LOAD httpfs")?;
