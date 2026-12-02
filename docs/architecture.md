@@ -45,7 +45,7 @@
 | 栅格覆盖导出并发 | `sources::raster_coverage::configure_concurrency`（`agtiff`） | `2` | 进程级一次性配置 |
 | 共享阻塞任务（编解码、异步栅格编码、CPU 阻塞任务） | `transport::configure_blocking_concurrency` | CPU 并行度，上限 `16` | 首次使用前一次性配置（允许 >16，须在 Tokio 信号量上限内），重复或滞后调用返回 `Config` |
 | PostGIS 批量 SQL | `PoolSettings::batch_concurrency` | `2` / 池 | 同池克隆共享，独立 `connect` 池互不共享；不占在线 `get_tile` 额度，但共用连接池容量 |
-| MapLibre Native 渲染 | `PoolConfig::max_concurrent` | `4` | 独立工作线程池与有界队列，入队超时返回 `CapacityExhausted` |
+| mln-rs 渲染 | `PoolConfig::max_concurrent` | `4` | 独立工作线程池与有界队列，入队超时返回 `CapacityExhausted` |
 
 补充约束：
 

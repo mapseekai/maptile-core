@@ -288,7 +288,7 @@ mod tests {
 
     async fn catalog_fixture() -> (Arc<CatalogService>, TileStack, async_geotiff::CpuLimiter) {
         let source = cog_fixture().await;
-        let cpu = source.reader().cpu_limiter();
+        let cpu = source.reader().cpu_limiter().clone();
         let engine = Arc::new(CatalogService::new(TileCache::new(1, None, None).unwrap()));
         let mut update = engine.catalog().update();
         update.put(Arc::new(source)).unwrap();
@@ -409,7 +409,7 @@ mod tests {
         let caller = single_worker_runtime();
         let source = caller.block_on(cog_fixture());
         let reader = source.reader().clone();
-        let cpu = reader.cpu_limiter();
+        let cpu = reader.cpu_limiter().clone();
         let jobs = ReaderJobs::new(cpu.clone());
         let scheduler = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)

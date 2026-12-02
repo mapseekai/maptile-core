@@ -15,6 +15,8 @@ pub(super) struct SpatialQuery {
     pub(super) sql: Arc<str>,
     pub(super) bounds_sql: Arc<str>,
     filter_at: usize,
+    edge_sql: Option<Arc<str>>,
+    edge_margin: u32,
     projected: Box<str>,
 }
 
@@ -34,10 +36,15 @@ impl SpatialQuery {
             sql: filter,
             params,
         } = TilePredicates::build(xyz, query, fields, &self.projected)?;
+        let edge_sql = self.edge_sql.as_ref().filter(|_| {
+            let last_x = (1_u32 << xyz.z) - 1;
+            xyz.x <= self.edge_margin || xyz.x + self.edge_margin >= last_x
+        });
+        let sql = edge_sql.unwrap_or(&self.sql);
         let sql = if filter.is_empty() {
-            Arc::clone(&self.sql)
+            Arc::clone(sql)
         } else {
-            let (start, end) = self.sql.split_at(self.filter_at);
+            let (start, end) = sql.split_at(self.filter_at);
             format!("{start}{filter}{end}").into()
         };
         Ok(BoundTileQuery { sql, params })
@@ -70,8 +77,7 @@ pub(super) fn build_sql(
         f64::from(cfg.buffer) / f64::from(cfg.extent),
         2.0 * std::f64::consts::PI * RADIUS
     );
-    let mut filters = Vec::new();
-    if let Some(paths) = covering {
+    let covering_filter = if let Some(paths) = covering {
         let bounds = if srid == 3857 {
             [
                 format!("ST_XMin({buffered})"),
@@ -89,24 +95,20 @@ pub(super) fn build_sql(
                 format!("degrees(atan(sinh(ST_YMax({buffered}) / {RADIUS})))"),
             ]
         };
-        let overlap = [(0, "<=", 2), (1, "<=", 3), (2, ">=", 0), (3, ">=", 1)]
-            .map(|(i, op, j)| format!("{} {op} {}", paths[i], bounds[j]))
-            .join(" AND ");
-        // World-edge tiles can intersect pieces across the wrap. Use
-        // exact projected geometry whenever the buffered bounds reach it.
-        filters.push(if srid == 4326 {
-            format!("(ST_XMin({buffered}) <= -{RADIUS} * pi() OR ST_XMax({buffered}) >= {RADIUS} * pi() OR ({overlap}))")
-        } else {
-            overlap
-        });
-    }
+        [(0, "<=", 2), (1, "<=", 3), (2, ">=", 0), (3, ">=", 1)]
+            .iter()
+            .map(|&(i, op, j)| format!(" AND {} {op} {}", paths[i], bounds[j]))
+            .collect::<String>()
+    } else {
+        String::new()
+    };
     let intersects = format!("ST_Intersects({geom}, {buffered})");
-    // shortcut: Spatial 1.5.6 corrupts empty FGB index batches and prunes projected chords; scan until a verified extension upgrade.
-    filters.push(if flatgeobuf {
+    // shortcut: Spatial 2.0.1 index pushdown breaks FlatGeobuf reads, remove coalesce once projected chords and empty reads pass with pushdown.
+    let intersects = if flatgeobuf {
         format!("coalesce({intersects}, false)")
     } else {
         intersects
-    });
+    };
     let properties = if properties.is_empty() {
         String::new()
     } else {
@@ -129,14 +131,12 @@ pub(super) fn build_sql(
         "WITH tile AS MATERIALIZED (
            SELECT ST_AsMVTGeom({geom}, ST_Extent({tile}), {}::BIGINT, {}::BIGINT, true)
                   AS {geom_alias}{properties}
-           FROM {from} WHERE {}",
-        cfg.extent,
-        cfg.buffer,
-        filters.join(" AND ")
+           FROM {from} WHERE {intersects}",
+        cfg.extent, cfg.buffer
     );
     let filter_at = head.len();
-    let sql = format!(
-        "{head} LIMIT {}
+    let tail = format!(
+        " LIMIT {}
          ), stats AS (
            SELECT count(*) AS feature_count,
                   coalesce(sum(32 + coalesce(octet_length(ST_AsWKB({geom_alias})), 0){fields}), 0) AS input_bytes
@@ -156,10 +156,15 @@ pub(super) fn build_sql(
         literal(&cfg.layer_name),
         cfg.extent,
     );
+    // A disjunction with the wrap test keeps DuckDB from pushing covering filters into Parquet.
+    let edge_sql =
+        (srid == 4326 && !covering_filter.is_empty()).then(|| format!("{head}{tail}").into());
     SpatialQuery {
-        sql: sql.into(),
+        sql: format!("{head}{covering_filter}{tail}").into(),
         bounds_sql: format!("SELECT {geom} AS geom FROM {from}").into(),
         filter_at,
+        edge_sql,
+        edge_margin: u32::from(cfg.buffer == cfg.extent),
         projected: geom.as_str().into(),
     }
 }

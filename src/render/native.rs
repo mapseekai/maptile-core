@@ -1,18 +1,28 @@
-//! Thread-affine MapLibre Native adapter for server-side rendering.
-//!
-//! A renderer must be constructed and used on the same thread because the
-//! upstream native run loop is thread-affine. `maplibre_native::ImageRenderer`
-//! enforces that contract by being neither `Send` nor `Sync`.
+//! Offscreen rendering with a reusable MapLibre runtime and device.
 
-use std::num::NonZeroU32;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 #[cfg(feature = "render-bench")]
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
-use maplibre_native::{CameraUpdate, ImageRendererBuilder, LatLng, Size, Static};
+use image::RgbaImage;
+use mln_rs::mln_engine::camera::{CameraOptions, CameraUpdate, CameraUpdateMode, LogicalExtent};
+use mln_rs::mln_engine::map::MapMode;
+use mln_rs::mln_style::geo::{LatLng, WrapMode};
+use mln_rs::mln_style::size::Size;
+use mln_rs::{
+    AttachOptions, BackendType, Completion, Device, DeviceOptions, Map, MapOptions, RenderSession,
+    RenderTarget, Runtime, RuntimeOptions,
+};
 
 use crate::error::{MaptileError, MaptileResult};
-use crate::render::types::{RenderRequest, RenderRequestError, RenderedImage};
+use crate::render::{
+    MAX_IMAGE_DIMENSION, MAX_SCALE, RenderRequest, RenderRequestError, RenderedImage, ResourceKind,
+    ResourceProvider, ResourceRequest,
+};
+
+const NATIVE_TIMEOUT: Duration = Duration::from_secs(60);
+const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(20);
 
 #[cfg(feature = "render-bench")]
 static RENDERER_CONSTRUCTIONS: AtomicU64 = AtomicU64::new(0);
@@ -24,7 +34,9 @@ static SUCCESSFUL_STYLE_LOADS: AtomicU64 = AtomicU64::new(0);
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BenchmarkLifecycleCounts {
+    /// Successfully attached offscreen maps, including isolated maps.
     pub renderer_constructions: u64,
+    /// Style documents parsed by their map.
     pub successful_style_loads: u64,
 }
 
@@ -50,244 +62,441 @@ pub fn reset_benchmark_lifecycle_counts() {
     SUCCESSFUL_STYLE_LOADS.store(0, Ordering::Relaxed);
 }
 
-#[cfg(feature = "render-bench")]
-fn record_renderer_construction() {
-    RENDERER_CONSTRUCTIONS.fetch_add(1, Ordering::Relaxed);
+#[derive(Clone)]
+pub(super) struct SharedResourceProvider(Arc<dyn ResourceProvider>);
+
+impl SharedResourceProvider {
+    pub(super) fn new(provider: impl ResourceProvider) -> Self {
+        Self(Arc::new(provider))
+    }
 }
 
-#[cfg(feature = "render-bench")]
-fn record_successful_style_load() {
-    SUCCESSFUL_STYLE_LOADS.fetch_add(1, Ordering::Relaxed);
+impl ResourceProvider for SharedResourceProvider {
+    fn serves(&self, kind: ResourceKind, url: &str) -> bool {
+        self.0.serves(kind, url)
+    }
+
+    fn request(&self, request: ResourceRequest) {
+        self.0.request(request);
+    }
 }
 
-pub(crate) fn postprocess_image(
-    image: &image::RgbaImage,
-    request: &RenderRequest,
-) -> MaptileResult<RenderedImage> {
-    let width = image.width();
-    let height = image.height();
-    let bytes = if let Some(items) = request.overlay_items.as_deref()
-        && !items.is_empty()
-    {
-        let mut canvas = image.clone();
-        let (paths, markers) = crate::render::overlay::expand_overlays(items);
-        crate::render::overlay::draw_overlays(
-            &mut canvas,
-            &paths,
-            &markers,
-            request.camera.lon,
-            request.camera.lat,
-            request.camera.zoom,
-            f32::from(request.scale),
-        );
-        crate::render::encode::encode_image(&canvas, request.format)?
+pub(super) fn create_runtime(provider: Option<SharedResourceProvider>) -> MaptileResult<Runtime> {
+    create_runtime_with_wait(provider, &RenderWait::new(None))
+}
+
+fn create_runtime_with_wait(
+    provider: Option<SharedResourceProvider>,
+    wait: &RenderWait<'_>,
+) -> MaptileResult<Runtime> {
+    // Each runtime owns a separate in-memory resource cache.
+    let runtime = Runtime::new(&RuntimeOptions::default())
+        .map_err(|error| native_error("runtime creation", error))?;
+    if let Some(provider) = provider {
+        wait.finish(
+            "resource provider setup",
+            runtime.set_resource_provider(provider),
+        )?;
+    }
+    Ok(runtime)
+}
+
+fn create_device() -> MaptileResult<Device> {
+    let backend = if cfg!(target_os = "macos") {
+        BackendType::Metal
+    } else if cfg!(target_os = "windows") {
+        BackendType::D3D12
+    } else if cfg!(feature = "render-opengl") {
+        BackendType::OpenGL
     } else {
-        crate::render::encode::encode_image(image, request.format)?
+        BackendType::Vulkan
     };
-    Ok(RenderedImage {
-        bytes,
-        format: request.format,
-        width,
-        height,
-    })
+
+    Device::with_backend(backend, DeviceOptions::default())
+        .map_err(|error| native_error("graphics device creation", error))
 }
 
-/// One thread-affine MapLibre Native renderer instance.
-pub struct MapLibreRenderer {
-    renderer: Option<maplibre_native::ImageRenderer<Static>>,
+fn checked_extent(
+    width: u32,
+    height: u32,
     pixel_ratio: f32,
-    current_size: (NonZeroU32, NonZeroU32),
-    loaded_style_hash: Option<blake3::Hash>,
-    native_render_calls: usize,
+) -> MaptileResult<(LogicalExtent, Size)> {
+    if !pixel_ratio.is_finite() || pixel_ratio <= 0.0 || pixel_ratio > f32::from(MAX_SCALE) {
+        return Err(MaptileError::Render(format!(
+            "pixel ratio must be finite, positive and at most {MAX_SCALE}"
+        )));
+    }
+    let extent = LogicalExtent::new(Size { width, height }, f64::from(pixel_ratio));
+    if extent.size.is_empty() {
+        return Err(RenderRequestError::ZeroDimension.into());
+    }
+    let Size { width, height } = extent
+        .physical_size()
+        .ok_or_else(|| MaptileError::Render("rendered image dimensions overflow".into()))?;
+    if width == 0 || height == 0 {
+        return Err(RenderRequestError::ZeroDimension.into());
+    }
+    if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return Err(RenderRequestError::TooLarge {
+            width,
+            height,
+            max: MAX_IMAGE_DIMENSION,
+        }
+        .into());
+    }
+    Ok((extent, Size { width, height }))
+}
+
+fn native_error(operation: &str, error: mln_rs::Error) -> MaptileError {
+    MaptileError::Render(format!("{operation} failed: {error}"))
+}
+
+struct RenderWait<'a> {
+    deadline: Instant,
+    is_cancelled: Option<&'a dyn Fn() -> bool>,
+}
+
+impl<'a> RenderWait<'a> {
+    fn new(is_cancelled: Option<&'a dyn Fn() -> bool>) -> Self {
+        Self {
+            deadline: Instant::now() + NATIVE_TIMEOUT,
+            is_cancelled,
+        }
+    }
+
+    fn finish<T: Send + 'static>(
+        &self,
+        operation: &str,
+        submitted: Result<Completion<T>, mln_rs::Error>,
+    ) -> MaptileResult<T> {
+        let completion = submitted.map_err(|error| native_error(operation, error))?;
+        let (sender, receiver) = mpsc::channel();
+        completion.on_complete(move |result| {
+            let _ = sender.send(result);
+        });
+        loop {
+            if self.is_cancelled.is_some_and(|is_cancelled| is_cancelled()) {
+                return Err(MaptileError::Deadline);
+            }
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(MaptileError::Render(format!("{operation} timed out")));
+            }
+            let timeout = if self.is_cancelled.is_some() {
+                remaining.min(CANCEL_CHECK_INTERVAL)
+            } else {
+                remaining
+            };
+            match receiver.recv_timeout(timeout) {
+                Ok(result) => return result.map_err(|error| native_error(operation, error)),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(MaptileError::Render(format!(
+                        "{operation} lost its completion"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+struct RenderMap {
+    session: RenderSession,
+    map: Map,
+    extent: LogicalExtent,
+    loaded_style: Option<blake3::Hash>,
+}
+
+impl RenderMap {
+    fn new(
+        runtime: &Runtime,
+        device: &Device,
+        extent: LogicalExtent,
+        wait: &RenderWait<'_>,
+    ) -> MaptileResult<Self> {
+        let mut options = MapOptions::default();
+        options.map.map_mode = MapMode::Static;
+        options.map.size = extent.size;
+        options.map.pixel_ratio = extent.scale_factor as f32;
+        let (map, created) = runtime
+            .create_map(options)
+            .map_err(|error| native_error("map creation", error))?;
+        wait.finish("map creation", Ok(created))?;
+        let (session, attached) = map
+            .attach(
+                RenderTarget::Offscreen {
+                    size: extent.size,
+                    device: Some(device.clone()),
+                },
+                AttachOptions::default(),
+            )
+            .map_err(|error| native_error("offscreen session creation", error))?;
+        let state = Self {
+            session,
+            map,
+            extent,
+            loaded_style: None,
+        };
+        wait.finish("offscreen session attachment", Ok(attached))?;
+        #[cfg(feature = "render-bench")]
+        RENDERER_CONSTRUCTIONS.fetch_add(1, Ordering::Relaxed);
+        Ok(state)
+    }
+
+    fn render(
+        &mut self,
+        request: &RenderRequest,
+        extent: LogicalExtent,
+        physical_size: Size,
+        wait: &RenderWait<'_>,
+    ) -> MaptileResult<RgbaImage> {
+        if self.extent != extent {
+            wait.finish("offscreen resize", self.session.resize(extent))?;
+            self.extent = extent;
+        }
+
+        let style_hash = blake3::hash(request.style_json.as_bytes());
+        if self.loaded_style != Some(style_hash) {
+            // The runtime associates style and still image completions with the originating map command.
+            wait.finish("style load", self.map.set_style_json(&request.style_json))?;
+            self.loaded_style = Some(style_hash);
+            #[cfg(feature = "render-bench")]
+            SUCCESSFUL_STYLE_LOADS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let camera = request.camera;
+        wait.finish(
+            "camera update",
+            self.map.update_camera(CameraUpdate {
+                mode: CameraUpdateMode::Jump,
+                camera: CameraOptions {
+                    center: Some(LatLng::saturating(
+                        camera.lat,
+                        camera.lon,
+                        WrapMode::Unwrapped,
+                    )),
+                    zoom: Some(camera.zoom),
+                    bearing: Some(camera.bearing),
+                    pitch: Some(camera.pitch),
+                    ..CameraOptions::default()
+                },
+                ..CameraUpdate::default()
+            }),
+        )?;
+        wait.finish("still render", self.map.request_still_image())?;
+        self.session
+            .drain_frame_results()
+            .map_err(|error| native_error("frame result drain", error))?;
+        let readback = wait.finish("texture readback", self.session.read_texture())?;
+
+        straight_rgba(readback.data, readback.size, physical_size)
+    }
+}
+
+impl Drop for RenderMap {
+    fn drop(&mut self) {
+        if let Err(error) = self.session.release().and_then(Completion::wait) {
+            tracing::warn!(%error, "failed to release MapLibre session");
+        }
+        if let Err(error) = self.map.release().and_then(Completion::wait) {
+            tracing::warn!(%error, "failed to release MapLibre map");
+        }
+    }
+}
+
+fn straight_rgba(mut data: Vec<u8>, size: Size, expected: Size) -> MaptileResult<RgbaImage> {
+    let expected_bytes = expected.width as usize * expected.height as usize * 4;
+    if size != expected || data.len() != expected_bytes {
+        return Err(MaptileError::Render(format!(
+            "renderer returned {}x{} and {} RGBA bytes, expected {}x{} and {expected_bytes} bytes",
+            size.width,
+            size.height,
+            data.len(),
+            expected.width,
+            expected.height
+        )));
+    }
+    for pixel in data.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        if alpha == 0 {
+            pixel[..3].fill(0);
+        } else if alpha != 255 {
+            for channel in &mut pixel[..3] {
+                let straight = (255 * u16::from(*channel) + alpha / 2) / alpha;
+                *channel = straight.min(255) as u8;
+            }
+        }
+    }
+    RgbaImage::from_raw(size.width, size.height, data)
+        .ok_or_else(|| MaptileError::Render("invalid RGBA readback dimensions".into()))
+}
+
+/// A synchronous MapLibre renderer with a reusable graphics device and map.
+pub struct MapLibreRenderer {
+    map: Option<RenderMap>,
+    runtime: Runtime,
+    device: Device,
+    provider: Option<SharedResourceProvider>,
+    initial_size: (u32, u32),
+    pixel_ratio: f32,
 }
 
 impl std::fmt::Debug for MapLibreRenderer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MapLibreRenderer")
-            .field("has_renderer", &self.renderer.is_some())
             .field("pixel_ratio", &self.pixel_ratio)
-            .field("current_size", &self.current_size)
-            .field("native_render_calls", &self.native_render_calls)
+            .field("initial_size", &self.initial_size)
             .finish_non_exhaustive()
     }
 }
 
-/// `maplibre_native` 0.8.6 Static renderers block on their 32nd render on
-/// macOS Metal. Rotate after 31 successful native calls on the owning thread.
-const MAX_NATIVE_RENDER_CALLS: usize = 31;
-
-fn prepare_renderer_slot<T, E>(
-    renderer: &mut Option<T>,
-    native_render_calls: &mut usize,
-    build: impl FnOnce() -> Result<T, E>,
-) -> Result<(), E> {
-    if *native_render_calls >= MAX_NATIVE_RENDER_CALLS {
-        // Drop the old native state before constructing its replacement.
-        drop(renderer.take());
-        *native_render_calls = 0;
-    }
-    if renderer.is_none() {
-        *renderer = Some(build()?);
-    }
-    Ok(())
-}
-
-fn finish_native_render(
-    native_render_calls: &mut usize,
-    actual_len: usize,
-    width: u32,
-    height: u32,
-) -> MaptileResult<()> {
-    *native_render_calls += 1;
-
-    let expected_len = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| MaptileError::Render("rendered image dimensions overflow".into()))?;
-    if actual_len != expected_len {
-        return Err(MaptileError::Render(format!(
-            "renderer returned {actual_len} RGBA bytes, expected {expected_len} for {width}x{height}",
-        )));
-    }
-
-    Ok(())
-}
-
 impl MapLibreRenderer {
-    /// Build a renderer pre-sized to `width × height` at the given
-    /// `pixel_ratio` (1.0 for standard, 2.0 for `@2x`, etc.).
+    /// Build a renderer with an initial logical size and fixed pixel ratio.
+    ///
+    /// # Errors
+    ///
+    /// Returns a render error for an invalid extent or unavailable graphics device.
     pub fn new(width: u32, height: u32, pixel_ratio: f32) -> MaptileResult<Self> {
-        let width = NonZeroU32::new(width)
-            .ok_or_else(|| MaptileError::Render("renderer width must be non-zero".into()))?;
-        let height = NonZeroU32::new(height)
-            .ok_or_else(|| MaptileError::Render("renderer height must be non-zero".into()))?;
-        let renderer = Self::build_renderer(width, height, pixel_ratio, "construction")?;
-
-        Ok(Self {
-            renderer: Some(renderer),
-            pixel_ratio,
-            current_size: (width, height),
-            loaded_style_hash: None,
-            native_render_calls: 0,
-        })
+        Self::build(width, height, pixel_ratio, None)
     }
 
-    fn build_renderer(
-        width: NonZeroU32,
-        height: NonZeroU32,
+    /// Build a renderer with a provider for this renderer's network resources.
+    ///
+    /// The provider also serves this renderer's isolated requests, whose maps
+    /// and caches are separate. Its callback should hand off slow work and
+    /// call [`ResourceRequest::pass_through`] only for allowed native fetches.
+    /// Local file, asset and archive URLs use the engine's built-in loaders.
+    /// Use trusted styles and source metadata, or isolate the rendering process.
+    ///
+    /// # Errors
+    ///
+    /// Returns a render error for invalid options or native setup failures.
+    pub fn with_resource_provider(
+        width: u32,
+        height: u32,
         pixel_ratio: f32,
-        operation: &str,
-    ) -> MaptileResult<maplibre_native::ImageRenderer<Static>> {
-        let renderer = catch_unwind(AssertUnwindSafe(|| {
-            ImageRendererBuilder::new()
-                .with_size(width, height)
-                .with_pixel_ratio(pixel_ratio)
-                .build_static_renderer()
-        }))
-        .map_err(|_| {
-            MaptileError::Render(format!(
-                "native renderer {operation} panicked; renderer remains empty and can be retried"
-            ))
-        })?;
-        #[cfg(feature = "render-bench")]
-        record_renderer_construction();
-        Ok(renderer)
+        provider: impl ResourceProvider,
+    ) -> MaptileResult<Self> {
+        Self::build(
+            width,
+            height,
+            pixel_ratio,
+            Some(SharedResourceProvider::new(provider)),
+        )
     }
 
-    fn prepare_renderer(&mut self) -> MaptileResult<()> {
-        if self.native_render_calls >= MAX_NATIVE_RENDER_CALLS {
-            self.loaded_style_hash = None;
-        }
-        let (width, height) = self.current_size;
-        let pixel_ratio = self.pixel_ratio;
-        prepare_renderer_slot(&mut self.renderer, &mut self.native_render_calls, || {
-            Self::build_renderer(width, height, pixel_ratio, "reconstruction")
+    fn build(
+        width: u32,
+        height: u32,
+        pixel_ratio: f32,
+        provider: Option<SharedResourceProvider>,
+    ) -> MaptileResult<Self> {
+        checked_extent(width, height, pixel_ratio)?;
+        let runtime = create_runtime(provider.clone())?;
+        Self::with_runtime((width, height), pixel_ratio, runtime, provider)
+    }
+
+    pub(super) fn with_runtime(
+        initial_size: (u32, u32),
+        pixel_ratio: f32,
+        runtime: Runtime,
+        provider: Option<SharedResourceProvider>,
+    ) -> MaptileResult<Self> {
+        Ok(Self {
+            map: None,
+            runtime,
+            device: create_device()?,
+            provider,
+            initial_size,
+            pixel_ratio,
         })
     }
 
-    fn renderer_mut(&mut self) -> &mut maplibre_native::ImageRenderer<Static> {
-        self.renderer
-            .as_mut()
-            .expect("prepare_renderer installs a renderer before native work")
-    }
-
-    fn ensure_style(&mut self, style_json: &str) -> MaptileResult<()> {
-        let hash = blake3::hash(style_json.as_bytes());
-        if self.loaded_style_hash == Some(hash) {
-            return Ok(());
-        }
-
-        self.loaded_style_hash = None;
-        self.renderer_mut()
-            .load_style_from_json_str(style_json)
-            .wait()
-            .map_err(|error| MaptileError::Render(format!("style load failed: {error}")))?;
-        #[cfg(feature = "render-bench")]
-        record_successful_style_load();
-        self.loaded_style_hash = Some(hash);
-        Ok(())
-    }
-
-    pub(crate) fn render_image(
+    fn render_image(
         &mut self,
         request: &RenderRequest,
-    ) -> MaptileResult<maplibre_native::Image> {
-        let width = NonZeroU32::new(request.width).ok_or(RenderRequestError::ZeroDimension)?;
-        let height = NonZeroU32::new(request.height).ok_or(RenderRequestError::ZeroDimension)?;
-        self.prepare_renderer()?;
-        self.ensure_style(&request.style_json)?;
-
-        if (width, height) != self.current_size {
-            self.renderer_mut().set_map_size(Size {
-                width: width.get(),
-                height: height.get(),
-            });
-            self.current_size = (width, height);
+        pixel_ratio: f32,
+        is_cancelled: Option<&dyn Fn() -> bool>,
+    ) -> MaptileResult<RgbaImage> {
+        let (extent, physical_size) = checked_extent(request.width, request.height, pixel_ratio)?;
+        let wait = RenderWait::new(is_cancelled);
+        if request.isolate_native_state {
+            let runtime = create_runtime_with_wait(self.provider.clone(), &wait)?;
+            let mut map = RenderMap::new(&runtime, &self.device, extent, &wait)?;
+            return map.render(request, extent, physical_size, &wait);
         }
 
-        let camera = CameraUpdate::new()
-            .center(LatLng {
-                lat: request.camera.lat,
-                lng: request.camera.lon,
-            })
-            .zoom(request.camera.zoom)
-            .bearing(request.camera.bearing)
-            .pitch(request.camera.pitch);
-        let image = self
-            .renderer_mut()
-            .render_static(&camera)
-            .map_err(|error| MaptileError::Render(format!("static render failed: {error}")))?;
-
-        let width = image.as_image().width();
-        let height = image.as_image().height();
-        let actual_len = image.as_image().as_raw().len();
-        finish_native_render(&mut self.native_render_calls, actual_len, width, height)?;
-
-        Ok(image)
+        let map = match &mut self.map {
+            Some(map) => map,
+            slot @ None => {
+                let initial_extent =
+                    checked_extent(self.initial_size.0, self.initial_size.1, pixel_ratio)
+                        .map_or(extent, |(initial_extent, _)| initial_extent);
+                slot.insert(RenderMap::new(
+                    &self.runtime,
+                    &self.device,
+                    initial_extent,
+                    &wait,
+                )?)
+            }
+        };
+        let image = map.render(request, extent, physical_size, &wait);
+        if image.is_err() {
+            self.map = None;
+        }
+        image
     }
 
-    /// Render the given request synchronously. **Blocking** — use it only on
-    /// the renderer's owning thread.
+    /// Render synchronously as straight RGBA, with this renderer's pixel ratio.
     ///
     /// # Errors
     ///
-    /// Returns a render error if either dimension is zero or native rendering fails.
+    /// Returns a render error for an invalid request, timeout or native failure.
     pub fn render_rgba(&mut self, request: &RenderRequest) -> MaptileResult<(Vec<u8>, u32, u32)> {
-        let image = self.render_image(request)?;
-        let width = image.as_image().width();
-        let height = image.as_image().height();
-        Ok((image.as_image().as_raw().clone(), width, height))
+        request.camera.validate()?;
+        let image = self.render_image(request, self.pixel_ratio, None)?;
+        let (width, height) = image.dimensions();
+        Ok((image.into_raw(), width, height))
     }
 
-    /// Render and encode in one shot. If `request.overlay_items` is non-empty,
-    /// the items are painted on a mutable copy before encoding.
+    /// Render synchronously, apply the requested overlays, and encode the image.
     ///
     /// # Errors
     ///
-    /// Returns an error for zero dimensions, native rendering failures, or encoding failures.
+    /// Returns an error for an invalid request, native failure or encoding failure.
     pub fn render(&mut self, request: &RenderRequest) -> MaptileResult<RenderedImage> {
-        let image = self.render_image(request)?;
-        postprocess_image(image.as_image(), request)
+        request.camera.validate()?;
+        self.render_encoded(request, self.pixel_ratio, None)
+    }
+
+    pub(super) fn render_encoded(
+        &mut self,
+        request: &RenderRequest,
+        pixel_ratio: f32,
+        is_cancelled: Option<&dyn Fn() -> bool>,
+    ) -> MaptileResult<RenderedImage> {
+        let mut image = self.render_image(request, pixel_ratio, is_cancelled)?;
+        if let Some(items) = request.overlay_items.as_deref()
+            && !items.is_empty()
+        {
+            let (paths, markers) = crate::render::overlay::expand_overlays(items);
+            crate::render::overlay::draw_overlays(
+                &mut image,
+                &paths,
+                &markers,
+                request.camera.lon,
+                request.camera.lat,
+                request.camera.zoom,
+                pixel_ratio,
+            );
+        }
+        let (width, height) = image.dimensions();
+        Ok(RenderedImage {
+            bytes: crate::render::encode::encode_image(&image, request.format)?,
+            format: request.format,
+            width,
+            height,
+        })
     }
 
     /// Pixel ratio this renderer was constructed with.
@@ -300,130 +509,14 @@ impl MapLibreRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::types::RenderFormat;
-    use std::cell::Cell;
-    use std::rc::Rc;
 
     #[test]
-    fn postprocess_image_borrows_pixels_without_overlays() {
-        fn assert_debug<T: std::fmt::Debug>() {}
-        assert_debug::<MapLibreRenderer>();
-        assert_debug::<super::super::RendererPool>();
+    fn readback_validates_size_and_returns_straight_alpha() {
+        let size = Size::new(2, 1);
+        assert!(straight_rgba(vec![0; 4], size, size).is_err());
+        assert!(straight_rgba(vec![0; 8], Size::new(1, 2), size).is_err());
 
-        let image = image::RgbaImage::from_pixel(3, 2, image::Rgba([12, 34, 56, 255]));
-        let mut request = RenderRequest::for_tile("{}", 0, 0, 0, 1, RenderFormat::Png);
-        request.width = image.width();
-        request.height = image.height();
-
-        let rendered = postprocess_image(&image, &request).unwrap();
-
-        assert_eq!(image.get_pixel(0, 0).0, [12, 34, 56, 255]);
-        assert_eq!((rendered.width, rendered.height), (3, 2));
-        let decoded = image::load_from_memory(&rendered.bytes).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (3, 2));
-    }
-
-    #[test]
-    fn renderer_slot_retries_after_failed_reconstruction() {
-        let first_calls = Rc::new(Cell::new(MAX_NATIVE_RENDER_CALLS));
-        let mut renderer = Some(first_calls);
-        let mut native_render_calls = MAX_NATIVE_RENDER_CALLS;
-
-        let failed = prepare_renderer_slot(&mut renderer, &mut native_render_calls, || {
-            Err::<Rc<Cell<usize>>, _>("reconstruction failed")
-        });
-        assert_eq!(failed, Err("reconstruction failed"));
-        assert!(renderer.is_none());
-        assert_eq!(native_render_calls, 0);
-
-        let replacement = Rc::new(Cell::new(0));
-        prepare_renderer_slot(&mut renderer, &mut native_render_calls, || {
-            Ok::<_, &str>(replacement.clone())
-        })
-        .unwrap();
-        assert!(Rc::ptr_eq(renderer.as_ref().unwrap(), &replacement));
-    }
-
-    #[test]
-    fn renderer_slot_rotates_before_any_instance_receives_call_32() {
-        let mut renderer = None;
-        let mut native_render_calls = 0;
-        let mut instances = Vec::new();
-
-        for _ in 0..40 {
-            prepare_renderer_slot(&mut renderer, &mut native_render_calls, || {
-                let calls = Rc::new(Cell::new(0));
-                instances.push(calls.clone());
-                Ok::<_, ()>(calls)
-            })
-            .unwrap();
-            let calls = renderer.as_ref().unwrap();
-            calls.set(calls.get() + 1);
-            finish_native_render(&mut native_render_calls, 4, 1, 1).unwrap();
-        }
-
-        let calls: Vec<_> = instances.iter().map(|calls| calls.get()).collect();
-        assert_eq!(calls, [31, 9]);
-        assert!(calls.iter().all(|calls| *calls <= MAX_NATIVE_RENDER_CALLS));
-    }
-
-    #[test]
-    fn native_successes_consume_rotation_budget_even_when_validation_fails() {
-        let mut renderer = None;
-        let mut native_render_calls = 0;
-        let mut instances = Vec::new();
-
-        for _ in 0..MAX_NATIVE_RENDER_CALLS {
-            prepare_renderer_slot(&mut renderer, &mut native_render_calls, || {
-                let calls = Rc::new(Cell::new(0));
-                instances.push(calls.clone());
-                Ok::<_, ()>(calls)
-            })
-            .unwrap();
-            let calls = renderer.as_ref().unwrap();
-            calls.set(calls.get() + 1);
-
-            let error = finish_native_render(&mut native_render_calls, 3, 1, 1).unwrap_err();
-            assert!(error.to_string().contains("3 RGBA bytes, expected 4"));
-        }
-
-        assert_eq!(native_render_calls, MAX_NATIVE_RENDER_CALLS);
-
-        prepare_renderer_slot(&mut renderer, &mut native_render_calls, || {
-            let calls = Rc::new(Cell::new(0));
-            instances.push(calls.clone());
-            Ok::<_, ()>(calls)
-        })
-        .unwrap();
-
-        let calls: Vec<_> = instances.iter().map(|calls| calls.get()).collect();
-        assert_eq!(calls, [MAX_NATIVE_RENDER_CALLS, 0]);
-        assert_eq!(native_render_calls, 0);
-    }
-
-    #[cfg(feature = "render-bench")]
-    #[test]
-    fn benchmark_lifecycle_counters_reset_to_zero() {
-        reset_benchmark_lifecycle_counts();
-        record_renderer_construction();
-        record_successful_style_load();
-
-        assert_eq!(
-            benchmark_lifecycle_counts(),
-            BenchmarkLifecycleCounts {
-                renderer_constructions: 1,
-                successful_style_loads: 1,
-            }
-        );
-
-        reset_benchmark_lifecycle_counts();
-
-        assert_eq!(
-            benchmark_lifecycle_counts(),
-            BenchmarkLifecycleCounts {
-                renderer_constructions: 0,
-                successful_style_loads: 0,
-            }
-        );
+        let image = straight_rgba(vec![100, 50, 25, 128, 1, 2, 3, 0], size, size).unwrap();
+        assert_eq!(image.as_raw(), &[199, 100, 50, 128, 0, 0, 0, 0]);
     }
 }

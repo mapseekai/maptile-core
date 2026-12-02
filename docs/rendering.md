@@ -1,6 +1,6 @@
 # 地图与栅格渲染
 
-`maptile-core` 提供两类图像渲染能力：通过 MapLibre Native 按样式合成矢量/栅格地图图片，以及通过 Raster Style 渲染 COG、STAC 与 PostGIS OutDB 遥感影像瓦片。核心模块位于 [`src/render`](../src/render/mod.rs)、[`src/styles`](../src/styles/mod.rs) 与 [`src/raster/style`](../src/raster/style/mod.rs)。
+`maptile-core` 提供两类图像渲染能力：通过 mln-rs 按 MapLibre 样式合成矢量/栅格地图图片，以及通过 Raster Style 渲染 COG、STAC 与 PostGIS OutDB 遥感影像瓦片。核心模块位于 [`src/render`](../src/render/mod.rs)、[`src/styles`](../src/styles/mod.rs) 与 [`src/raster/style`](../src/raster/style/mod.rs)。
 
 ## 能力与 Feature 对应
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 样式读取与 URL 重写 | `LocalStyleStore`、`StyleStore`、`rewrite_urls`、`rewrite_style_for_native` | 默认 |
 | 视口解析与渲染请求 | `RenderRequest`、`RenderCamera`、`StaticTarget` | 默认 |
-| MapLibre Native 出图与覆盖物 | `RendererPool`、`MapLibreRenderer`、`OverlayItem` | `render` |
+| mln-rs 出图与覆盖物 | `RendererPool`、`MapLibreRenderer`、`OverlayItem` | `render` |
 | 单幅 COG 切片与点查 | `AsyncCogSource` | `agtiff` |
 | 固定成员栅格镶嵌 | `MosaicSource` | `agtiff` |
 | STAC 检索与动态镶嵌 | `StacSource` | `stac` |
@@ -63,10 +63,12 @@ required-features = ["render"]
 ```
 
 ```sh
-bash scripts/ci/maptile-render-cargo.sh run --locked --features render --example render_map
+cargo run --locked --features render --example render_map
 ```
 
-生产服务应在应用生命周期内复用单个 `RendererPool`，并确保样式中的瓦片、字体与精灵图 URL 对渲染进程可访问。实现见 [`src/render/pool.rs`](../src/render/pool.rs) 与 [`tests/render/native.rs`](../tests/render/native.rs)。
+服务可复用一个 `RendererPool`。使用默认加载器时，瓦片、字体和精灵图的 URL 需要能从渲染进程访问。应用自行提供这些资源时，使用 `RendererPool::with_resource_provider`，或同步入口 `MapLibreRenderer::with_resource_provider`。回调对托管请求调用 `respond`，可通过 `on_cancel` 取消后台读取。内置加载器会接手 `serves` 返回 `false` 或显式调用 `pass_through` 的请求。需要限制网络访问时，回调应接管所有网络请求，并给拒绝的 URL 返回错误。示例见[资源与像素测试](../tests/render/native.rs)。
+
+**本地资源权限。** `mln-rs 0.0.21` 直接用内置加载器处理文件、资产、MBTiles 和 PMTiles 地址。旧全局文件源对这些资源的拦截能力无法迁入网络回调。样式及它引用的 TileJSON 应来自可信来源。需要渲染第三方提供的样式时，在受限的独立进程中限制文件访问和网络出口。`isolate_native_state` 隔离的是资源缓存与地图状态。
 
 ## 样式与资源地址
 

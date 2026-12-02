@@ -76,5 +76,5 @@ pub use async_geotiff::io::BlockCache;
 #[cfg(feature = "agtiff")]
 #[must_use]
 pub fn new_shared_block_cache() -> std::sync::Arc<BlockCache> {
-    std::sync::Arc::new(BlockCache::new(async_geotiff::io::CacheConfig::default()))
+    std::sync::Arc::new(BlockCache::new(Default::default()))
 }

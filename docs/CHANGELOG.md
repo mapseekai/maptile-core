@@ -4,7 +4,9 @@
 
 ## 未发布
 
-- 将仓库内的 MapLibre Native Rust 绑定升级到 `0.10.0`，继续使用含 RTTI、`NDEBUG` 和头文件缓存修正的构建脚本。
+- `render` 改用 `mln-rs 0.0.21`，移除随库分发的 Rust/C++ 绑定与构建脚本。同步渲染器与渲染池沿用原有出图入口。使用旧全局文件源的应用需将资源回调传入 `with_resource_provider`。见[渲染迁移](development.md#原生渲染构建)。
+- DuckDB Rust 升至 `1.20001.0`，使用 DuckDB 2.0.1 官方共享库及同版本签名扩展。部署时随应用提供共享库，并为新引擎重新安装 Spatial / HTTPFS。见[扩展准备](geoparquet.md#准备-duckdb-扩展)。
+- CQL2 使用 Martin 发布的兼容包。显式标注过滤表达式或重复图层策略时，可使用本库重导出的 `prelude::Cql2Expr`、`control::DuplicateLayer`。COG 升至 `async-geotiff 0.14.1`，需要 PROJ 9.9，调用方仍可通过 `new_shared_block_cache()` 在多个数据源间共享缓存。
 
 ## 0.4.0 — 2026-12-01
 

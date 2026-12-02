@@ -1,6 +1,6 @@
 # maptile-core
 
-`maptile-core` 是面向地图瓦片服务与静态地图渲染的 Rust 核心库。应用通过 `CatalogService` 发布版本化数据源目录，经 `TileStack` 统一读取归档、数据库与栅格数据；按需启用 Cargo features 可接入 PostGIS 动态矢量切片、GeoParquet 与 FlatGeobuf 处理、COG/STAC 栅格切片以及 MapLibre Native 渲染。
+`maptile-core` 是面向地图瓦片服务与静态地图渲染的 Rust 核心库。应用通过 `CatalogService` 发布版本化数据源目录，经 `TileStack` 统一读取归档、数据库与栅格数据；按需启用 Cargo features 可接入 PostGIS 动态矢量切片、GeoParquet 与 FlatGeobuf 处理、COG/STAC 栅格切片以及 mln-rs 渲染。
 
 默认 features 为空，仅包含版本化目录、瓦片读取栈、严格 MVT 组合、CQL2 过滤、字节计权缓存以及样式与渲染请求类型。鉴权、HTTP 路由、表示协商、ETag 计算和公开地址配置由上层应用负责。
 
@@ -12,7 +12,7 @@
 | 数据库矢量切片 | PostGIS 表动态生成 MVT、PostgreSQL 瓦片函数、CQL2 属性与空间过滤 | [PostgreSQL 与 PostGIS](docs/sources.md#postgresql-与-postgis) |
 | 矢量文件切片 | GeoParquet 与本地 FlatGeobuf 动态切片、格式转换、预编码 Parquet 归档 | [GeoParquet 与 FlatGeobuf](docs/geoparquet.md) |
 | 遥感与栅格 | COG 动态切片、波段与色带样式、像元点查、STAC 检索与固定镶嵌 | [地图与栅格渲染](docs/rendering.md) |
-| 地图出图 | MapLibre Native 静态图与瓦片渲染、路径/标记叠加、PNG/JPEG/WebP 输出 | [从样式生成地图图片](docs/rendering.md#从样式生成地图图片) |
+| 地图出图 | mln-rs 静态图与瓦片渲染、路径/标记叠加、PNG/JPEG/WebP 输出 | [从样式生成地图图片](docs/rendering.md#从样式生成地图图片) |
 | 运行治理 | 原子目录快照、多源 MVT 组合、字节预算缓存、目录发现与 Prometheus 指标 | [架构与生命周期](docs/architecture.md) |
 
 ## 环境与获取
@@ -93,9 +93,9 @@ async fn main() -> MaptileResult<()> {
 - [功能开关](docs/features.md)：Cargo features 列表、依赖边界与常用组合。
 - [数据源与查询](docs/sources.md)：PMTiles、MBTiles、PostGIS、CQL2、MVT 组合与版本更新。
 - [GeoParquet 与 FlatGeobuf](docs/geoparquet.md)：DuckDB 扩展、本地/远程矢量切片、资源预算与预编码 Parquet。
-- [地图与栅格渲染](docs/rendering.md)：样式管理、MapLibre Native 出图、COG/STAC/OutDB 与 WMTS 示例。
+- [地图与栅格渲染](docs/rendering.md)：样式管理、mln-rs 出图、COG/STAC/OutDB 与 WMTS 示例。
 - [架构与生命周期](docs/architecture.md)：模块职责、读取管线、缓存键、并发额度、目录发布与观测。
-- [开发与构建](docs/development.md)：原生依赖、测试矩阵、PostGIS 集成与 MapLibre Native 编译。
+- [开发与构建](docs/development.md)：原生依赖、测试矩阵、PostGIS 集成与 mln-rs 后端验证。
 - [性能基准与压测](docs/benchmarks.md)：缓存、导出、组合解码、WKB 编码与渲染基准复现方式。
 - [从 0.3 迁移](docs/migration-0.3.md)：0.3 旧接口到 `CatalogService` / `TileStack` 的映射表。
 
@@ -112,4 +112,4 @@ cargo doc --locked --no-deps
 
 ## 许可证
 
-项目自有代码采用 [MIT 许可证](LICENSE)。部分实现参考或改编自 Martin、tileserver-rs 与 MapLibre Native，版权归属及分发要求见 [第三方声明](docs/third-party-notices.md)。版本变更见 [CHANGELOG](docs/CHANGELOG.md)。
+项目自有代码采用 [MIT 许可证](LICENSE)。部分实现参考或改编自 Martin 与 tileserver-rs，渲染引擎使用 MapLibre 的 mln-rs。版权归属及分发要求见[第三方声明](docs/third-party-notices.md)，版本变更见 [CHANGELOG](docs/CHANGELOG.md)。
