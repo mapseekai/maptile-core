@@ -229,6 +229,10 @@ fn register_city_layers(catalog: &CatalogService) -> MaptileResult<()> {
 
 自定义驱动实现 `TileDriver`（经 `descriptor()` 声明 ID、TileJSON、格式、能力、缓存级别与修订），或实现 `TileSource`（由必填方法 `content_version()` 提供修订）。源码见 [`src/control/driver.rs`](../src/control/driver.rs) 与 [`src/sources/driver.rs`](../src/sources/driver.rs)。
 
+声明 `native_batch()` 的 `TileSource` 通过 `read_tile_batch_slots` 按输入顺序返回已处理的坐标前缀。默认实现将 `TileNotFound` 保留为 `None`，合法的零字节 MVT 返回 `Some(tile)`。两者都占一个位置。直接调用 `read_tile_batch` 时，缺失位置仍用空瓦片填充。
+
+只覆写 `read_tile_batch` 的驱动会继续使用原有批读，返回的每一项都视为存在。若后端能区分缺失和空瓦片，请覆写 `read_tile_batch_slots`，在填空前保留缺失位置。示例见 [PostgreSQL 函数源](../src/sources/postgres/function.rs)。
+
 - 优先用文件指纹、不可变对象版本或数据库修订号作为 `ContentVersion`；无权威版本时在打开阶段调用一次 `ContentVersion::new_generation()` 并保存返回值。
 - 向目录重复发布同一实例时复用原 `Arc`；克隆仅用于共享同一版本与关闭状态的直接读取。数据或影响输出的配置变更时，独立打开新实例再发布，旧实例退役后由目录负责关闭。
 

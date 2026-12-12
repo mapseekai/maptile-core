@@ -587,6 +587,50 @@ async fn http_cog_rejects_encoded_probe_and_data_ranges() {
 }
 
 #[tokio::test]
+async fn http_cog_classifies_initial_range_status_for_retry() {
+    use axum::{Router, extract::Path, http::StatusCode, routing::get};
+    use maptile_core::error::ErrorKind;
+
+    let app = Router::new().route(
+        "/{status}/signed.tif",
+        get(|Path(status): Path<u16>, headers: HeaderMap| async move {
+            assert_eq!(headers[header::RANGE], "bytes=0-0");
+            (
+                StatusCode::from_u16(status).expect("test uses valid HTTP status codes"),
+                [(header::ETAG, "\"one\"")],
+                "probe-secret-body",
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    for (status, kind, retryable) in [
+        (408, ErrorKind::Deadline, true),
+        (504, ErrorKind::Deadline, true),
+        (500, ErrorKind::Unavailable, true),
+        (502, ErrorKind::Unavailable, true),
+        (503, ErrorKind::Unavailable, true),
+        (200, ErrorKind::InvalidInput, false),
+        (403, ErrorKind::InvalidInput, false),
+        (416, ErrorKind::InvalidInput, false),
+    ] {
+        let url = format!("http://{addr}/{status}/signed.tif?token=probe-secret-token");
+        let result = AsyncCogSource::open(cog_config(CogObjectSource::Http(url))).await;
+        let Err(error) = result else {
+            panic!("COG opened after the range probe returned HTTP {status}");
+        };
+        assert_eq!(error.kind(), kind, "HTTP {status}: {error:?}");
+        assert_eq!(error.is_retryable(), retryable, "HTTP {status}: {error:?}");
+        let diagnostic = format!("{error:?}\n{error}");
+        assert!(!diagnostic.contains("probe-secret-token"));
+        assert!(!diagnostic.contains("probe-secret-body"));
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn cog_rejects_an_http_object_without_a_strong_validator() {
     use axum::{Router, extract::Path, http::StatusCode, routing::get};
     use maptile_core::error::MaptileError;

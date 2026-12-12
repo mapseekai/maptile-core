@@ -68,9 +68,9 @@ impl TilePredicates {
     }
 
     fn expression(&mut self, expr: &Cql2Expr, budget: &mut usize) -> MaptileResult<String> {
-        *budget = budget
-            .checked_sub(1)
-            .ok_or(MaptileError::CapacityExhausted)?;
+        *budget = budget.checked_sub(1).ok_or_else(|| {
+            MaptileError::Resource("DuckDB tile filter exceeds node limit".into())
+        })?;
         Ok(match expr {
             Cql2Expr::Property { property } => identifier(property)?,
             Cql2Expr::Literal(value) => self.bind(Value::Text(value.clone())),

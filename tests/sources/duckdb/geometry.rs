@@ -3,6 +3,7 @@ use super::super::{identifier, literal};
 use super::bounds::RADIUS;
 use super::resolver::resolve_srid;
 use super::*;
+use crate::error::ErrorKind;
 use crate::sources::mvt;
 use crate::sources::{GeoParquetSource, TileSource};
 use crate::test_traces::Traces;
@@ -465,6 +466,41 @@ async fn bbox_and_cql2_parameters_filter_geometry_before_encoding() {
 }
 
 #[tokio::test]
+async fn cql2_node_limit_is_non_retryable() {
+    let fixture = fixture_points(&[(10.0, 60.0), (20.0, 62.0)], true);
+    let source = GeoParquetSource::open(fixture.config()).unwrap();
+    let flat_or = |count: usize| {
+        let equals = |name| serde_json::json!({"op": "=", "args": [{"property": "name"}, name]});
+        let mut args = vec![equals("missing"); count - 1];
+        args.push(equals("row-0"));
+        crate::filter::parse_cql2(&serde_json::json!({"op": "or", "args": args}).to_string())
+            .unwrap()
+    };
+
+    let at_limit = flat_or(341);
+    let query = TileQuery {
+        filter: Some(&at_limit),
+        ..Default::default()
+    };
+    let data = source.get_tile(TILE, Some(&query)).await.unwrap().data;
+    let tile = mvt::decode(&data).unwrap();
+    let features = &tile.layers[0].features;
+    assert_eq!(features.len(), 1);
+    assert_eq!(features[0].id, Some(1));
+
+    let over_limit = flat_or(342);
+    let query = TileQuery {
+        filter: Some(&over_limit),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let error = source.get_tile(TILE, Some(&query)).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ResourceLimit, "{error:?}");
+        assert!(!error.is_retryable());
+    }
+}
+
+#[tokio::test]
 async fn cached_tile_queries_rebind_filters_before_the_feature_limit() {
     let fixture = fixture_points(&[(10.0, 60.0), (15.0, 61.0), (20.0, 62.0)], true);
     let mut cfg = fixture.config();
@@ -571,7 +607,9 @@ async fn timeouts_and_cancellation_keep_pool_bounded_and_reusable() {
     }
     let permit = source.pool.slots.clone().acquire_owned().await.unwrap();
     source.options.timeout_ms = 20;
-    assert!(source.read_tile(TILE, None, None).await.is_err());
+    let error = source.read_tile(TILE, None, None).await.unwrap_err();
+    assert!(matches!(error, MaptileError::Deadline), "{error:?}");
+    assert!(error.is_retryable());
     assert_eq!(source.pool.slots.available_permits(), 0);
     drop(permit);
     assert_eq!(source.pool.slots.available_permits(), 1);

@@ -1,7 +1,8 @@
 //! Tile source contract and default per-source operations.
 use super::{
     MosaicPixelSelection, RasterPointQuery, RasterPointResponse, TileCoord, TileInfo, TileQuery,
-    TileResponse, archive_inspection, raster_coverage, request::read_tile_batch_sequential,
+    TileResponse, archive_inspection, raster_coverage,
+    request::{read_tile_batch_sequential, read_tile_batch_with_slots},
 };
 use crate::cache::CacheZoomRange;
 use crate::error::MaptileResult;
@@ -61,8 +62,9 @@ pub trait TileSource: Send + Sync + 'static {
 
     /// Read an ordered prefix of decoded tiles directly from the source.
     ///
-    /// Empty tiles retain their position. A nonempty request returns at least
-    /// one tile; resume at the returned length when the byte budget truncates it.
+    /// The default returns an empty response for each missing tile. A nonempty
+    /// request returns at least one response. Resume at the returned length
+    /// when the byte budget truncates the batch.
     /// Memory is bounded by the batch budget plus one decoded tile.
     async fn read_tile_batch(
         &self,
@@ -72,18 +74,18 @@ pub trait TileSource: Send + Sync + 'static {
         read_tile_batch_sequential(self, coords, query).await
     }
 
-    /// Accelerated drivers with missing rows preserve them as empty slots.
+    /// Read an ordered prefix of decoded tiles with `None` for missing slots.
+    ///
+    /// The default calls [`Self::read_tile_batch`] once and preserves missing
+    /// positions from the sequential reader. Other responses are present,
+    /// including zero-byte responses. Custom batch readers can override this
+    /// method to report their own missing slots.
     async fn read_tile_batch_slots(
         &self,
         coords: &[TileCoord],
         query: Option<&TileQuery<'_>>,
     ) -> MaptileResult<Vec<Option<TileResponse>>> {
-        Ok(self
-            .read_tile_batch(coords, query)
-            .await?
-            .into_iter()
-            .map(Some)
-            .collect())
+        read_tile_batch_with_slots(self, coords, query).await
     }
 
     fn supports_raster_coverage(&self) -> bool {
