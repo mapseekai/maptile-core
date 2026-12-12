@@ -2,11 +2,22 @@
 
 记录各版本的主要变更与破坏性迁移说明。现行 API 与 feature 组合见 [README](../README.md)。
 
-## 未发布
+## 0.5.0 — 2026-12-13
+
+### 升级说明
 
 - `render` 改用 `mln-rs 0.0.21`，移除随库分发的 Rust/C++ 绑定与构建脚本。同步渲染器与渲染池沿用原有出图入口。使用旧全局文件源的应用需把回调适配成实例级 provider，通过 `ResourceRequest` 应答和取消请求。同步渲染器新增 `close()` 以等待并检查原生清理结果。原生渲染期限到期返回可重试的 `MaptileError::Deadline`。见[渲染迁移](development.md#原生渲染构建)。
 - DuckDB Rust 升至 `1.20001.0`，使用 DuckDB 2.0.1 官方共享库及同版本签名扩展。部署时随应用提供共享库，并为新引擎重新安装 Spatial / HTTPFS。见[扩展准备](geoparquet.md#准备-duckdb-扩展)。
 - CQL2 使用 Martin 发布的兼容包。显式标注过滤表达式或重复图层策略时，可使用本库重导出的 `prelude::Cql2Expr`、`control::DuplicateLayer`。COG 升至 `async-geotiff 0.14.1`，需要 PROJ 9.9，调用方仍可通过 `new_shared_block_cache()` 在多个数据源间共享缓存。
+
+### 修复
+
+- 渲染池切换倍率时会重新请求对应的 `{ratio}` 栅格瓦片。请求取消后，工作线程会保留关联资源，直至原生清理完成。
+- 样式中的数据源只按 URL 路径匹配，忽略查询串和片段中的同名路径（MAP-460）。
+- `TileSource` 默认批读会区分缺失瓦片与合法的零字节瓦片。仅覆写 `read_tile_batch` 的驱动仍沿用原有批读。详见[自定义数据源与内容版本](sources.md#自定义数据源与内容版本)（MAP-457）。
+- 远程 COG 首次范围请求遇到 HTTP 408 或 504 时返回可重试的超时错误，其他 5xx 返回服务不可用（MAP-302）。
+- PostGIS 估算表范围失败时会记录告警并继续注册。空表正常返回空范围时不会触发告警（MAP-258）。
+- DuckDB 瓦片过滤表达式超过节点上限时返回不可重试的 `ResourceLimit`，避免调用方重复提交同一个超限请求（MAP-462）。
 
 ## 0.4.0 — 2026-12-01
 
