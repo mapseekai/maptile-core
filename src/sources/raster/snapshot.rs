@@ -89,8 +89,18 @@ impl RemoteSnapshot {
             .send()
             .await
             .map_err(classify_http_probe_error)?;
-        if response.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(invalid());
+        match response.status() {
+            StatusCode::PARTIAL_CONTENT => {}
+            StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => {
+                return Err(MaptileError::Deadline);
+            }
+            status if status.is_server_error() => {
+                return Err(MaptileError::SourceUnavailable(format!(
+                    "COG range probe returned HTTP {}",
+                    status.as_u16()
+                )));
+            }
+            _ => return Err(invalid()),
         }
         let etag = strong_http_etag(response.headers())
             .ok_or_else(invalid)?
