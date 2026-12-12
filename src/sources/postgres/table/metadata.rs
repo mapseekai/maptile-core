@@ -281,7 +281,20 @@ async fn estimate_bounds(
          FROM (SELECT ST_Extent(ST_Transform({g}, 4326))::geometry AS b FROM {s}.{t}) e
          WHERE b IS NOT NULL"
     );
-    let row = conn.query_opt(&sql, &[]).await.ok().flatten()?;
+    let row = match conn.query_opt(&sql, &[]).await {
+        Ok(row) => row?,
+        Err(error) => {
+            tracing::warn!(
+                target: "maptile_core::sources::postgres::table",
+                schema,
+                table,
+                geometry_column = geom_col,
+                sqlstate = error.code().map(tokio_postgres::error::SqlState::code),
+                "failed to estimate PostGIS table bounds"
+            );
+            return None;
+        }
+    };
     Some([row.get(0), row.get(1), row.get(2), row.get(3)])
 }
 

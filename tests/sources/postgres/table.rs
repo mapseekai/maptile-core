@@ -768,6 +768,97 @@ async fn empty_table_keeps_extent_absent_and_serves_an_empty_tile() {
 }
 
 #[tokio::test]
+async fn bounds_estimation_warns_only_on_sql_failure() {
+    use std::{collections::BTreeMap, fmt::Debug, sync::mpsc};
+    use tracing::{Dispatch, Event, Level, field::Field, instrument::WithSubscriber};
+    use tracing_subscriber::{Layer, Registry, layer::Context, prelude::*};
+
+    struct TableWarnings(mpsc::Sender<BTreeMap<&'static str, String>>);
+
+    impl Layer<Registry> for TableWarnings {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {
+            let meta = event.metadata();
+            if meta.target() == "maptile_core::sources::postgres::table"
+                && *meta.level() == Level::WARN
+            {
+                let mut fields = BTreeMap::new();
+                event.record(&mut |field: &Field, value: &dyn Debug| {
+                    fields.insert(field.name(), format!("{value:?}"));
+                });
+                self.0.send(fields).unwrap();
+            }
+        }
+    }
+
+    let Some(dsn) = common::postgres::pg_dsn() else {
+        return;
+    };
+    let guard = common::postgres::SchemaGuard::create(&dsn).await;
+    let pool = make_pool(&dsn).await;
+    let table = format!(r#""{}".missing_srid"#, guard.name);
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "CREATE TABLE {table} (geom geometry(Point, 990001));
+             CREATE INDEX ON {table} USING gist (geom);"
+        ))
+        .await
+        .unwrap();
+
+    let (sender, warnings) = mpsc::channel();
+    let subscriber = Dispatch::new(Registry::default().with(TableWarnings(sender)));
+    let open =
+        |cfg| PostgresTableSource::open(pool.clone(), cfg).with_subscriber(subscriber.clone());
+    let mut cfg = cfg_for(&guard.name, "missing_srid");
+
+    let empty = open(cfg.clone()).await.unwrap();
+    assert_eq!(empty.table_info().bounds, None);
+    assert_eq!(empty.table_info().derived_min_zoom, None);
+    assert!(warnings.try_recv().is_err(), "empty extent should be quiet");
+
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "INSERT INTO {table} VALUES (ST_SetSRID(ST_MakePoint(0, 0), 990001))"
+        ))
+        .await
+        .unwrap();
+
+    let failed = open(cfg.clone()).await.unwrap();
+    assert_eq!(failed.table_info().bounds, None);
+    assert_eq!(failed.table_info().derived_min_zoom, None);
+    assert_eq!(failed.tilejson().minzoom, Some(0));
+    assert_eq!(
+        warnings
+            .try_recv()
+            .expect("failed extent must log a warning"),
+        BTreeMap::from([
+            (
+                "message",
+                "failed to estimate PostGIS table bounds".to_owned()
+            ),
+            ("schema", format!("{:?}", guard.name)),
+            ("table", format!("{:?}", "missing_srid")),
+            ("geometry_column", format!("{:?}", "geom")),
+            ("sqlstate", format!("{:?}", "XX000")),
+        ])
+    );
+    assert!(warnings.try_recv().is_err(), "expected one warning");
+
+    let bounds = [0.0, 0.0, 1.0, 1.0];
+    cfg.bounds = Some(bounds);
+    let explicit = open(cfg).await.unwrap();
+    assert_eq!(explicit.table_info().bounds, Some(bounds));
+    assert_eq!(explicit.table_info().derived_min_zoom, Some(3));
+    assert!(
+        warnings.try_recv().is_err(),
+        "explicit bounds skip estimation"
+    );
+}
+
+#[tokio::test]
 async fn point_table_keeps_its_exact_degenerate_extent() {
     let Some(dsn) = common::postgres::pg_dsn() else {
         return;
