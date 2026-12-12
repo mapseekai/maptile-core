@@ -1,4 +1,6 @@
 //! Request options, coordinate validation and bounded sequential tile batches.
+use std::{any::TypeId, cell::Cell};
+
 use super::{TileCoord, TileEncoding, TileResponse, TileSource};
 use crate::core::tile_math::MAX_ZOOM;
 use crate::error::{MaptileError, MaptileResult};
@@ -171,6 +173,49 @@ pub(crate) fn validate_tile_batch(coords: &[TileCoord]) -> MaptileResult<()> {
     Ok(())
 }
 
+const _: () = assert!(MAX_TILE_BATCH_COORDS <= u128::BITS as usize);
+
+struct BatchSlots {
+    receiver: (TypeId, usize),
+    missing: Cell<u128>,
+}
+
+tokio::task_local! {
+    static BATCH_SLOTS: BatchSlots;
+}
+
+fn batch_receiver<S: TileSource + ?Sized>(source: &S) -> (TypeId, usize) {
+    (
+        TypeId::of::<S>(),
+        std::ptr::from_ref(source).cast::<()>().addr(),
+    )
+}
+
+pub(super) async fn read_tile_batch_with_slots<S: TileSource + ?Sized>(
+    source: &S,
+    coords: &[TileCoord],
+    query: Option<&TileQuery<'_>>,
+) -> MaptileResult<Vec<Option<TileResponse>>> {
+    let capture = BatchSlots {
+        receiver: batch_receiver(source),
+        missing: Cell::new(0),
+    };
+    BATCH_SLOTS
+        .scope(capture, async {
+            let tiles = source.read_tile_batch(coords, query).await?;
+            let mut missing = BATCH_SLOTS.with(|batch| batch.missing.get());
+            Ok(tiles
+                .into_iter()
+                .map(|tile| {
+                    let present = missing & 1 == 0;
+                    missing >>= 1;
+                    present.then_some(tile)
+                })
+                .collect())
+        })
+        .await
+}
+
 pub(crate) async fn read_tile_batch_sequential<S: TileSource + ?Sized>(
     source: &S,
     coords: &[TileCoord],
@@ -180,14 +225,18 @@ pub(crate) async fn read_tile_batch_sequential<S: TileSource + ?Sized>(
     let info = source.tile_info();
     let mut tiles = Vec::with_capacity(coords.len());
     let mut bytes = 0;
+    let mut missing = 0u128;
     for &coord in coords {
         let mut tile = match source.get_tile(coord, query).await {
             Ok(tile) => tile,
-            Err(crate::error::MaptileError::TileNotFound(..)) => TileResponse {
-                data: bytes::Bytes::new(),
-                info,
-                last_modified: None,
-            },
+            Err(MaptileError::TileNotFound(..)) => {
+                missing |= 1 << tiles.len();
+                TileResponse {
+                    data: bytes::Bytes::new(),
+                    info,
+                    last_modified: None,
+                }
+            }
             Err(error) => return Err(error),
         };
         if !tile.data.is_empty() {
@@ -200,6 +249,14 @@ pub(crate) async fn read_tile_batch_sequential<S: TileSource + ?Sized>(
             break;
         }
     }
+
+    // A dense override may read another source within this task scope.
+    // The type and address bind the capture to the original receiver.
+    let _ = BATCH_SLOTS.try_with(|capture| {
+        if capture.receiver == batch_receiver(source) {
+            capture.missing.set(missing);
+        }
+    });
     Ok(tiles)
 }
 

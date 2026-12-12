@@ -1,10 +1,14 @@
 use async_trait::async_trait;
 use bytes::Bytes;
-use maptile_core::cache::ContentVersion;
-use maptile_core::control::TileDriver;
+use maptile_core::cache::{ContentVersion, TileCache};
+use maptile_core::control::{CatalogService, TileDriver};
 use maptile_core::error::MaptileResult;
+use maptile_core::service::{
+    ReadTarget, TileLayer, TileOutcome, TileService, TileStack, ValidatedTileRequest,
+};
 use maptile_core::sources::{TileCoord, TileQuery, TileResponse, TileSource};
 use maptile_core::sources::{TileEncoding, TileFormat, TileInfo};
+use std::sync::Arc;
 use tilejson::{TileJSON, tilejson};
 
 struct MockSource {
@@ -48,11 +52,18 @@ impl TileSource for MockSource {
     fn content_version(&self) -> ContentVersion {
         self.revision
     }
+    fn native_batch(&self) -> bool {
+        true
+    }
+    fn consistent_export(&self) -> bool {
+        true
+    }
     async fn get_tile(
         &self,
         xyz: TileCoord,
         _query: Option<&TileQuery<'_>>,
     ) -> MaptileResult<TileResponse> {
+        tokio::task::yield_now().await;
         if self.missing_x == Some(xyz.x) {
             return Err(maptile_core::error::MaptileError::TileNotFound(
                 xyz.z, xyz.x, xyz.y,
@@ -68,6 +79,169 @@ impl TileSource for MockSource {
             last_modified: None,
         })
     }
+}
+
+struct PassThrough;
+
+#[async_trait]
+impl TileLayer for PassThrough {
+    async fn read(
+        &self,
+        _: &ValidatedTileRequest<'_>,
+        next: TileService<'_>,
+    ) -> MaptileResult<TileOutcome> {
+        next.read().await
+    }
+}
+
+fn catalog(source: Arc<dyn TileDriver>) -> Arc<CatalogService> {
+    let service = Arc::new(CatalogService::new(TileCache::new(1, None, None).unwrap()));
+    let mut update = service.catalog().update();
+    update.put(source).unwrap();
+    service.catalog().publish(update).unwrap();
+    service
+}
+
+#[tokio::test]
+async fn batch_default_export_distinguishes_missing_from_empty_mvt() {
+    let mut source = MockSource::new("roads", b"");
+    source.missing_x = Some(0);
+    let coords = [
+        TileCoord { z: 1, x: 0, y: 0 },
+        TileCoord { z: 1, x: 1, y: 0 },
+    ];
+    let dense = source.read_tile_batch(&coords, None).await.unwrap();
+    assert_eq!(dense.len(), 2);
+    assert!(dense.iter().all(|tile| tile.data.is_empty()));
+
+    let service = catalog(Arc::new(source));
+    let target = ReadTarget::new("roads", "public");
+    for stack in [
+        TileStack::builder(service.clone()).build(),
+        TileStack::builder(service).layer(PassThrough).build(),
+    ] {
+        let page = stack
+            .begin_export(target)
+            .unwrap()
+            .read_page(&coords)
+            .await
+            .unwrap();
+        assert_eq!(page.consumed, 2);
+        let singles = [
+            stack.read(target.at(coords[0])).await.unwrap(),
+            stack.read(target.at(coords[1])).await.unwrap(),
+        ];
+        for rows in [singles.as_slice(), page.tiles.as_slice()] {
+            assert!(
+                matches!(rows, [TileOutcome::NoTile, TileOutcome::Present(tile)] if tile.data.is_empty()),
+                "expected [NoTile, Present(empty)], got {rows:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn batch_slots_keep_missing_positions_across_decoded_byte_limit() {
+    use maptile_core::sources::MAX_TILE_BATCH_BYTES;
+
+    let body = vec![1; MAX_TILE_BATCH_BYTES];
+    let gzip = maptile_core::transport::encode_as(&body, TileEncoding::Gzip).unwrap();
+    let mut source = MockSource::new("compressed", &gzip);
+    source.encoding = TileEncoding::Gzip;
+    source.missing_x = Some(1);
+    let missing = TileCoord { z: 1, x: 1, y: 0 };
+    let present = TileCoord { z: 1, x: 0, y: 0 };
+    let coords = [missing, missing, present, missing];
+    let stack = TileStack::builder(catalog(Arc::new(source))).build();
+    let target = ReadTarget::new("compressed", "public");
+    let (first, cursor) = stack.read_export_page(target, &coords, None).await.unwrap();
+    assert_eq!(first.consumed, 3);
+    assert!(matches!(
+        first.tiles.as_slice(),
+        [TileOutcome::NoTile, TileOutcome::NoTile, TileOutcome::Present(tile)]
+            if tile.info.encoding == TileEncoding::Uncompressed && tile.data == body
+    ));
+    let cursor = cursor.unwrap();
+    assert_eq!(cursor.position(), 3);
+    let (last, next) = stack
+        .read_export_page(target, &coords, Some(&cursor))
+        .await
+        .unwrap();
+    assert_eq!(last.consumed, 1);
+    assert!(matches!(last.tiles.as_slice(), [TileOutcome::NoTile]));
+    assert!(next.is_none());
+}
+
+#[tokio::test]
+async fn batch_slots_are_isolated_across_interleaved_reads_at_the_limit() {
+    use maptile_core::sources::MAX_TILE_BATCH_COORDS;
+
+    let mut source = MockSource::new("roads", b"");
+    source.missing_x = Some(0);
+    let missing = TileCoord { z: 1, x: 0, y: 0 };
+    let present = TileCoord { z: 1, x: 1, y: 0 };
+    let mut coords = [present; MAX_TILE_BATCH_COORDS];
+    coords[MAX_TILE_BATCH_COORDS - 1] = missing;
+    let reversed = [missing, present];
+    let (full, pair) = tokio::join!(
+        source.read_tile_batch_slots(&coords, None),
+        source.read_tile_batch_slots(&reversed, None),
+    );
+    let full = full.unwrap();
+    assert_eq!(full.len(), coords.len());
+    assert!(full[..coords.len() - 1].iter().all(Option::is_some));
+    assert!(full[coords.len() - 1].is_none());
+    assert!(matches!(pair.unwrap().as_slice(), [None, Some(_)]));
+}
+
+#[tokio::test]
+async fn batch_slots_respect_a_legacy_override_that_reads_another_source() {
+    struct Legacy(MockSource);
+
+    #[async_trait]
+    impl TileSource for Legacy {
+        fn id(&self) -> &str {
+            "legacy"
+        }
+        fn tilejson(&self) -> &TileJSON {
+            self.0.tilejson()
+        }
+        fn tile_info(&self) -> TileInfo {
+            self.0.tile_info()
+        }
+        fn content_version(&self) -> ContentVersion {
+            self.0.content_version()
+        }
+        fn native_batch(&self) -> bool {
+            true
+        }
+        async fn get_tile(
+            &self,
+            _: TileCoord,
+            _: Option<&TileQuery<'_>>,
+        ) -> MaptileResult<TileResponse> {
+            panic!("a native batch must not trigger point reads")
+        }
+        async fn read_tile_batch(
+            &self,
+            coords: &[TileCoord],
+            query: Option<&TileQuery<'_>>,
+        ) -> MaptileResult<Vec<TileResponse>> {
+            self.0.read_tile_batch(coords, query).await
+        }
+    }
+
+    let mut inner = MockSource::new("legacy", b"");
+    inner.missing_x = Some(0);
+    let stack = TileStack::builder(catalog(Arc::new(Legacy(inner)))).build();
+    let page = stack
+        .read_batch(
+            ReadTarget::new("legacy", "public"),
+            &[TileCoord { z: 0, x: 0, y: 0 }],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(page.tiles.as_slice(), [TileOutcome::Present(tile)] if tile.data.is_empty()));
 }
 
 #[tokio::test]
