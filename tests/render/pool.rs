@@ -90,11 +90,12 @@ impl RenderBackend for FakeBackend {
         Ok(self.calls.load(Ordering::SeqCst))
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> MaptileResult<()> {
         self.resets.fetch_add(1, Ordering::SeqCst);
         if self.reset_panic_once.swap(false, Ordering::SeqCst) {
             panic!("fake backend reset panic");
         }
+        Ok(())
     }
 }
 
@@ -172,7 +173,9 @@ async fn full_queue_applies_backpressure_until_a_message_is_received() {
             }
             Ok(())
         }
-        fn reset(&mut self) {}
+        fn reset(&mut self) -> MaptileResult<()> {
+            Ok(())
+        }
     }
     let group = spawn_worker_group(1, 1, {
         let block = block.clone();
@@ -397,7 +400,9 @@ fn final_group_drop_joins_every_worker() {
         ) -> MaptileResult<()> {
             Ok(())
         }
-        fn reset(&mut self) {}
+        fn reset(&mut self) -> MaptileResult<()> {
+            Ok(())
+        }
     }
     impl Drop for DropBackend {
         fn drop(&mut self) {

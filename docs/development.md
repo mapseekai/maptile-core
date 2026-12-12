@@ -86,7 +86,7 @@ EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
 maptile-core = { path = "../maptile-core", features = ["render", "duckdb"] }
 ```
 
-旧版 `render::maplibre_file_source` 使用全局注册表。迁移网络资源回调时，把它直接传给 `RendererPool::with_resource_provider(config, provider)` 或 `MapLibreRenderer::with_resource_provider(width, height, pixel_ratio, provider)`。资源请求类型由 `maptile_core::render` 导出。本地文件与归档的权限边界见[渲染指南](rendering.md#从样式生成地图图片)。完整资源与像素测试见 [渲染用例](../tests/render/native.rs)。
+旧版 `render::maplibre_file_source` 在全局注册同步或 Tokio 回调。新版在创建 `RendererPool` 或 `MapLibreRenderer` 时通过 `with_resource_provider` 传入实例级 provider。回调接收一个 `maptile_core::render::ResourceRequest`，通过 `request.respond(response)` 交付结果。迁移异步读取时，先用 `on_cancel` 注册取消通知，再在应用的 Tokio runtime 上调度旧回调的读取逻辑。取消时丢弃读取 future，完成时提交响应。如果旧读取器自行启动了独立任务，取消时还应调用该任务的 `abort()`。[可编译的 Tokio 适配示例](../src/render/pool.rs) · [本地文件与归档的权限边界](rendering.md#从样式生成地图图片)
 
 ## 文档与基准
 

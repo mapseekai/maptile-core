@@ -78,8 +78,8 @@ impl Default for FlatGeobufSourceConfig {
 /// On-demand MVT from one immutable local FlatGeobuf file.
 ///
 /// Indexed and unindexed files are scanned with exact projected intersection.
-/// Spatial 1.5.6's index pushdown can lose projected lines and produce invalid
-/// empty batches, so this version deliberately does not use the packed index.
+/// Scanning avoids the Spatial index pushdown that can miss projected lines
+/// and produce invalid empty batches.
 /// All clones share the bounded query pool, cancellation, file version, and
 /// close lifecycle. Large files may exceed the configured per-tile deadline.
 #[derive(Debug, Clone)]

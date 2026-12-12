@@ -138,7 +138,9 @@ cargo run --locked --features render --example render_map
 | `default_size` | `(512, 512)` | 渲染器初始画布尺寸 |
 | `queue_depth_per_worker` | `4` | 单线程队列配额（总队列容量 = `max_concurrent * queue_depth_per_worker`） |
 
-`pool.render(req)` 默认入队超时 100 ms，`try_render_with_timeout(req, dur)` 可自定义入队超时；超时返回 `CapacityExhausted`，队列关闭或工作线程异常断开返回 `Render`。需要按请求隔离原生上下文时，由可信应用设置 `request.isolate_native_state = true`。
+`pool.render(req)` 默认最多等 100 ms 入队，`try_render_with_timeout(req, dur)` 可调整这个时长。入队超时返回 `CapacityExhausted`，队列关闭或工作线程异常断开返回 `Render`。原生渲染的 60 秒期限和 `render_until` 设置的调用方期限到期均返回可重试的 `MaptileError::Deadline`。同步入口会等待原生清理完成，这段等待可能超过渲染期限。
+
+同一工作线程在倍率变化时重建地图，以便重新选择 `{ratio}` 瓦片，同时复用原有 GPU 设备。需要按请求隔离原生上下文时，由可信应用设置 `request.isolate_native_state = true`。同步调用方可在阻塞线程调用 `MapLibreRenderer::close(self)`，等待当前会话和地图释放并取得清理结果。渲染池会在失败重置和工作线程退出时执行相同的清理。
 
 ### 独立栅格图像编码
 
@@ -175,7 +177,7 @@ cargo run --locked --features render --example render_map
 关键约束：
 
 - **OutDB 缓存策略**：OutDB 每次请求实时查询资产，始终绕过共享瓦片缓存。配置中省略 `cache_zoom` 或设为 `CacheZoomRange::disabled()`（JSON：`{"minzoom":255,"maxzoom":0}`）；传入启用缓存的 `cache_zoom` 在打开时返回 `MaptileError::Config`。
-- **固定镶嵌范围与统计上限**：每瓦片先按成员 WGS84 范围筛选候选，但全局统计拉伸使用完整成员集并受 `async-geotiff` 0.13 默认 64 资产上限限制。详见 [固定栅格镶嵌与成员范围](sources.md#固定栅格镶嵌与成员范围)。
+- **固定镶嵌范围与统计上限**。每瓦片先按成员 WGS84 范围筛选候选。全局统计拉伸使用完整成员集，受 `async-geotiff` 默认 64 个资产的上限约束。详见 [固定栅格镶嵌与成员范围](sources.md#固定栅格镶嵌与成员范围)。
 
 实现见 [`stac.rs`](../src/sources/raster/stac.rs)、[`mosaic.rs`](../src/sources/raster/mosaic.rs) 与 [`outdb.rs`](../src/sources/postgres/outdb.rs)。
 

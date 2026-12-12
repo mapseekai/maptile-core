@@ -226,7 +226,7 @@ impl Drop for NativeRequest {
         let active = self.active.clone();
         self.cleanup.spawn(async move {
             let _active = active;
-            // async-geotiff 0.13 exposes permit counts but no completion notification.
+            // The async-geotiff limiter exposes permit counts but no completion notification.
             while work.busy() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

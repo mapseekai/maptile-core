@@ -184,6 +184,7 @@ fn direct_renderer_rejects_zero_dimensions_and_remains_usable() {
     let valid = request(STYLE, 48, 32, 1, RenderFormat::Png);
     let rendered = renderer.render(&valid).unwrap();
     assert_eq!(decode(&rendered.bytes).dimensions(), (48, 32));
+    renderer.close().unwrap();
 }
 
 #[test]
@@ -440,6 +441,61 @@ const RASTER_STYLE: &str = r##"{
   "layers": [{"id": "raster", "type": "raster", "source": "raster"}]
 }"##;
 
+#[tokio::test]
+async fn pool_fetches_raster_tiles_for_each_pixel_ratio() {
+    let style = RASTER_STYLE.replace("{y}.png", "{y}{ratio}.png");
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let png = |size, color| {
+        Arc::new(fixture_png(image::RgbaImage::from_pixel(
+            size,
+            size,
+            image::Rgba(color),
+        )))
+    };
+    let normal = png(256, red);
+    let retina = png(512, blue);
+
+    for scales in [[1, 2], [2, 1]] {
+        let (requests, urls) = std::sync::mpsc::channel();
+        let (normal, retina) = (normal.clone(), retina.clone());
+        let pool = RendererPool::with_resource_provider(
+            PoolConfig {
+                max_concurrent: 1,
+                ..PoolConfig::default()
+            },
+            move |request: ResourceRequest| {
+                let url = &request.resource().url;
+                let tile = if url.ends_with("@2x.png") {
+                    &retina
+                } else {
+                    &normal
+                };
+                requests.send(url.clone()).unwrap();
+                request
+                    .respond(ResourceResponse {
+                        data: Some(tile.clone()),
+                        ..ResourceResponse::default()
+                    })
+                    .unwrap();
+            },
+        )
+        .unwrap();
+        for scale in scales {
+            let tile = RenderRequest::for_tile(&style, 0, 0, 0, scale, RenderFormat::Png);
+            let image = decode(&pool.render(tile).await.unwrap().bytes).to_rgba8();
+            let size = 512 * u32::from(scale);
+            let (suffix, color) = if scale == 1 { ("", red) } else { ("@2x", blue) };
+            assert_eq!(image.dimensions(), (size, size));
+            assert_eq!(image.get_pixel(size / 2, size / 2).0, color);
+            assert_eq!(
+                urls.try_recv().unwrap(),
+                format!("{MANAGED_FIXTURE_HOST}/raster/0/0/0{suffix}.png")
+            );
+        }
+    }
+}
+
 const SEMITRANSPARENT_STYLE: &str = r##"{
   "version": 8,
   "sources": {},
@@ -658,19 +714,23 @@ async fn caller_deadline_cancels_provider_and_worker_remains_usable() {
     let mut raster = request(RASTER_STYLE, 64, 48, 1, RenderFormat::Png);
     raster.isolate_native_state = true;
     let render_pool = pool.clone();
+    let caller_timeout = Duration::from_secs(30);
     let pending = tokio::spawn(async move {
         render_pool
             .render_until(
                 raster,
                 Duration::from_millis(100),
-                tokio::time::Instant::now() + Duration::from_secs(2),
+                tokio::time::Instant::now() + caller_timeout,
             )
             .await
     });
-    let held = tokio::time::timeout(Duration::from_secs(3), held_rx.recv())
+    let held = tokio::time::timeout(Duration::from_secs(15), held_rx.recv())
         .await
-        .unwrap()
+        .expect("the provider must receive a request before the caller deadline")
         .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(caller_timeout).await;
+    tokio::time::resume();
     assert!(matches!(
         pending.await.unwrap(),
         Err(MaptileError::Deadline)
@@ -688,6 +748,70 @@ async fn caller_deadline_cancels_provider_and_worker_remains_usable() {
         .unwrap()
         .unwrap();
     assert_visible_png(&rendered.bytes, (64, 48));
+}
+
+#[tokio::test]
+async fn cancelled_jobs_retain_their_keepalive_through_native_cleanup() {
+    let (hold, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let (cancel, mut cleanup) = tokio::sync::mpsc::unbounded_channel();
+    let pool = Arc::new(
+        RendererPool::with_resource_provider(
+            PoolConfig {
+                max_concurrent: 1,
+                ..PoolConfig::default()
+            },
+            move |request: ResourceRequest| {
+                let cancel = cancel.clone();
+                request
+                    .on_cancel(move || {
+                        let (resume, paused) = std::sync::mpsc::channel::<()>();
+                        if cancel.send(resume).is_ok() {
+                            let _ = paused.recv_timeout(Duration::from_secs(10));
+                        }
+                    })
+                    .unwrap();
+                hold.send(request).unwrap();
+            },
+        )
+        .unwrap(),
+    );
+
+    for isolated in [false, true] {
+        let lease = Arc::new(());
+        let observed = Arc::downgrade(&lease);
+        let mut raster = request(RASTER_STYLE, 64, 48, 1, RenderFormat::Png);
+        raster.isolate_native_state = isolated;
+        let worker = pool.clone();
+        let pending = tokio::spawn(async move {
+            worker
+                .try_render_with_timeout_and_keepalive(
+                    raster,
+                    Duration::from_millis(100),
+                    Some(Box::new(lease)),
+                )
+                .await
+        });
+        let held = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        pending.abort();
+        assert!(pending.await.unwrap_err().is_cancelled());
+        let resume = tokio::time::timeout(Duration::from_secs(5), cleanup.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(observed.upgrade().is_some());
+        resume.send(()).unwrap();
+
+        let next = pool.render(request(STYLE, 64, 48, 1, RenderFormat::Png));
+        tokio::time::timeout(Duration::from_secs(5), next)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(held.is_cancelled());
+        assert!(observed.upgrade().is_none());
+    }
 }
 
 const SYMBOL_STYLE: &str = r##"{

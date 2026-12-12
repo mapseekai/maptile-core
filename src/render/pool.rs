@@ -68,7 +68,7 @@ trait RenderBackend: 'static {
         request: &RenderRequest,
         is_cancelled: &dyn Fn() -> bool,
     ) -> MaptileResult<Self::Output>;
-    fn reset(&mut self);
+    fn reset(&mut self) -> MaptileResult<()>;
 }
 
 struct RenderJob<O> {
@@ -117,7 +117,11 @@ fn worker_loop<B: RenderBackend>(
                         );
                         let reset = catch_unwind(AssertUnwindSafe(|| backend.reset()));
                         let message = match reset {
-                            Ok(()) => "render worker panicked and reset native state",
+                            Ok(Ok(())) => "render worker panicked and reset native state",
+                            Ok(Err(error)) => {
+                                tracing::error!(%error, "render backend reset failed");
+                                "render worker panicked; native-state reset failed"
+                            }
                             Err(reset_panic) => {
                                 tracing::error!(
                                     panic = panic_message(reset_panic.as_ref()),
@@ -132,6 +136,9 @@ fn worker_loop<B: RenderBackend>(
             }
             WorkerMessage::Shutdown => break,
         }
+    }
+    if let Err(error) = backend.reset() {
+        tracing::warn!(%error, "failed to release renderer on worker shutdown");
     }
 }
 
@@ -238,8 +245,8 @@ impl RenderBackend for WorkerState {
         renderer.render_encoded(request, pixel_ratio, Some(is_cancelled))
     }
 
-    fn reset(&mut self) {
-        self.renderer = None;
+    fn reset(&mut self) -> MaptileResult<()> {
+        self.renderer.take().map_or(Ok(()), MapLibreRenderer::close)
     }
 }
 
@@ -264,6 +271,41 @@ impl RendererPool {
     /// provider may receive callbacks concurrently, including from isolated jobs.
     /// Local file, asset and archive URLs use the engine's built-in loaders.
     /// Use trusted styles and source metadata, or isolate the rendering process.
+    ///
+    /// To adapt an asynchronous tile reader, capture its Tokio runtime and
+    /// cancel its read future when the engine no longer needs the resource.
+    ///
+    /// ```no_run
+    /// use std::{future::Future, sync::Arc};
+    /// use maptile_core::error::MaptileResult;
+    /// use maptile_core::render::{PoolConfig, RendererPool, ResourceRequest, ResourceResponse};
+    /// use tokio::{runtime::Handle, sync::oneshot};
+    ///
+    /// fn tile_pool<Fut>(
+    ///     runtime: Handle,
+    ///     read: impl Fn(String) -> Fut + Send + Sync + 'static,
+    /// ) -> MaptileResult<RendererPool>
+    /// where
+    ///     Fut: Future<Output = ResourceResponse> + Send + 'static,
+    /// {
+    ///     let read = Arc::new(read);
+    ///     RendererPool::with_resource_provider(PoolConfig::default(), move |request: ResourceRequest| {
+    ///         let (cancel, cancelled) = oneshot::channel();
+    ///         if request.on_cancel(move || { let _ = cancel.send(()); }).is_err() {
+    ///             return;
+    ///         }
+    ///         let read = Arc::clone(&read);
+    ///         let url = request.resource().url.clone();
+    ///         runtime.spawn(async move {
+    ///             tokio::select! {
+    ///                 biased;
+    ///                 _ = cancelled => {}
+    ///                 response = async { read(url).await } => { let _ = request.respond(response); }
+    ///             }
+    ///         });
+    ///     })
+    /// }
+    /// ```
     pub fn with_resource_provider(
         cfg: PoolConfig,
         provider: impl ResourceProvider,

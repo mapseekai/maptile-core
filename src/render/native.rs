@@ -151,6 +151,22 @@ fn native_error(operation: &str, error: mln_rs::Error) -> MaptileError {
     MaptileError::Render(format!("{operation} failed: {error}"))
 }
 
+fn finish_with_cleanup<T>(
+    result: MaptileResult<T>,
+    cleanup: MaptileResult<()>,
+) -> MaptileResult<T> {
+    if let (Err(primary), Err(secondary)) = (&result, &cleanup) {
+        tracing::warn!(%primary, %secondary, "MapLibre cleanup also failed");
+    }
+    result.and_then(|value| cleanup.map(|()| value))
+}
+
+fn release_map(map: &Map) -> MaptileResult<()> {
+    map.release()
+        .and_then(Completion::wait)
+        .map_err(|error| native_error("map release", error))
+}
+
 struct RenderWait<'a> {
     deadline: Instant,
     is_cancelled: Option<&'a dyn Fn() -> bool>,
@@ -180,7 +196,8 @@ impl<'a> RenderWait<'a> {
             }
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(MaptileError::Render(format!("{operation} timed out")));
+                tracing::debug!(operation, "native render deadline expired");
+                return Err(MaptileError::Deadline);
             }
             let timeout = if self.is_cancelled.is_some() {
                 remaining.min(CANCEL_CHECK_INTERVAL)
@@ -221,23 +238,29 @@ impl RenderMap {
         let (map, created) = runtime
             .create_map(options)
             .map_err(|error| native_error("map creation", error))?;
-        wait.finish("map creation", Ok(created))?;
-        let (session, attached) = map
-            .attach(
+        let attach = wait.finish("map creation", Ok(created)).and_then(|_| {
+            map.attach(
                 RenderTarget::Offscreen {
                     size: extent.size,
                     device: Some(device.clone()),
                 },
                 AttachOptions::default(),
             )
-            .map_err(|error| native_error("offscreen session creation", error))?;
+            .map_err(|error| native_error("offscreen session creation", error))
+        });
+        let (session, attached) = match attach {
+            Ok(pair) => pair,
+            Err(error) => return finish_with_cleanup(Err(error), release_map(&map)),
+        };
         let state = Self {
             session,
             map,
             extent,
             loaded_style: None,
         };
-        wait.finish("offscreen session attachment", Ok(attached))?;
+        if let Err(error) = wait.finish("offscreen session attachment", Ok(attached)) {
+            return finish_with_cleanup(Err(error), state.close());
+        }
         #[cfg(feature = "render-bench")]
         RENDERER_CONSTRUCTIONS.fetch_add(1, Ordering::Relaxed);
         Ok(state)
@@ -291,16 +314,21 @@ impl RenderMap {
 
         straight_rgba(readback.data, readback.size, physical_size)
     }
+
+    fn close(self) -> MaptileResult<()> {
+        let session = self
+            .session
+            .release()
+            .and_then(Completion::wait)
+            .map_err(|error| native_error("session release", error));
+        finish_with_cleanup(session, release_map(&self.map))
+    }
 }
 
 impl Drop for RenderMap {
     fn drop(&mut self) {
-        if let Err(error) = self.session.release().and_then(Completion::wait) {
-            tracing::warn!(%error, "failed to release MapLibre session");
-        }
-        if let Err(error) = self.map.release().and_then(Completion::wait) {
-            tracing::warn!(%error, "failed to release MapLibre map");
-        }
+        // Detach the session thread before mln-rs drops its last handle.
+        let _ = self.session.dispose();
     }
 }
 
@@ -358,6 +386,17 @@ impl MapLibreRenderer {
     /// Returns a render error for an invalid extent or unavailable graphics device.
     pub fn new(width: u32, height: u32, pixel_ratio: f32) -> MaptileResult<Self> {
         Self::build(width, height, pixel_ratio, None)
+    }
+
+    /// Finish using this renderer and wait for its native map and session to release their resources.
+    ///
+    /// Call this on a blocking thread to observe completion and release failures.
+    ///
+    /// # Errors
+    ///
+    /// Returns a render error when the native session or map cannot be released.
+    pub fn close(self) -> MaptileResult<()> {
+        self.map.map_or(Ok(()), RenderMap::close)
     }
 
     /// Build a renderer with a provider for this renderer's network resources.
@@ -423,9 +462,23 @@ impl MapLibreRenderer {
         if request.isolate_native_state {
             let runtime = create_runtime_with_wait(self.provider.clone(), &wait)?;
             let mut map = RenderMap::new(&runtime, &self.device, extent, &wait)?;
-            return map.render(request, extent, physical_size, &wait);
+            let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                map.render(request, extent, physical_size, &wait)
+            }));
+            let cleanup = map.close();
+            return finish_with_cleanup(
+                image.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                cleanup,
+            );
         }
 
+        // mln-rs resizes the canvas but keeps previously loaded {ratio} tiles on the map.
+        if let Some(stale) = self
+            .map
+            .take_if(|map| map.extent.scale_factor != extent.scale_factor)
+        {
+            stale.close()?;
+        }
         let map = match &mut self.map {
             Some(map) => map,
             slot @ None => {
@@ -441,8 +494,10 @@ impl MapLibreRenderer {
             }
         };
         let image = map.render(request, extent, physical_size, &wait);
-        if image.is_err() {
-            self.map = None;
+        if image.is_err()
+            && let Some(map) = self.map.take()
+        {
+            return finish_with_cleanup(image, map.close());
         }
         image
     }
@@ -451,7 +506,8 @@ impl MapLibreRenderer {
     ///
     /// # Errors
     ///
-    /// Returns a render error for an invalid request, timeout or native failure.
+    /// Returns [`MaptileError::Deadline`] if native rendering times out, or a
+    /// render error for an invalid request or native failure.
     pub fn render_rgba(&mut self, request: &RenderRequest) -> MaptileResult<(Vec<u8>, u32, u32)> {
         request.camera.validate()?;
         let image = self.render_image(request, self.pixel_ratio, None)?;
@@ -463,7 +519,8 @@ impl MapLibreRenderer {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid request, native failure or encoding failure.
+    /// Returns [`MaptileError::Deadline`] if native rendering times out, or an
+    /// error for an invalid request, native failure or encoding failure.
     pub fn render(&mut self, request: &RenderRequest) -> MaptileResult<RenderedImage> {
         request.camera.validate()?;
         self.render_encoded(request, self.pixel_ratio, None)
@@ -509,6 +566,40 @@ impl MapLibreRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_native_wait_returns_a_retryable_deadline() {
+        let wait = RenderWait {
+            deadline: Instant::now(),
+            is_cancelled: None,
+        };
+        let error = wait
+            .finish("still render", Ok(Completion::ready(Ok(()))))
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::error::ErrorKind::Deadline);
+        assert!(error.is_retryable());
+    }
+
+    #[test]
+    fn close_reports_session_failure_and_still_releases_the_map() {
+        let mut renderer = MapLibreRenderer::new(16, 16, 1.0).unwrap();
+        let request = RenderRequest::for_tile(
+            r#"{"version":8,"sources":{},"layers":[]}"#,
+            0,
+            0,
+            0,
+            1,
+            crate::render::RenderFormat::Png,
+        );
+        renderer.render_rgba(&request).unwrap();
+        let native = renderer.map.as_ref().unwrap();
+        let map = native.map.clone();
+        native.session.release().unwrap().wait().unwrap();
+
+        let error = renderer.close().unwrap_err();
+        assert!(error.to_string().contains("session release"), "{error}");
+        assert!(map.release().is_err(), "close should also release the map");
+    }
 
     #[test]
     fn readback_validates_size_and_returns_straight_alpha() {
