@@ -112,6 +112,22 @@ async fn batch_matches_individual_tiles_including_empty_and_duplicate_coordinate
         assert_eq!(batch.len(), coords.len());
         assert!(batch[1].data.is_empty());
         assert!(!batch[0].data.is_empty());
+        let slots = maptile_core::control::TileDriver::read_batch(&source, &coords, None)
+            .instrument(tracing::info_span!("slots"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            traces.count(
+                &["slots", "postgres.query"],
+                &[("source_id", "t"), ("tiles", "6")]
+            ),
+            1
+        );
+        assert_eq!(slots.len(), batch.len());
+        for (slot, tile) in slots.iter().zip(&batch) {
+            assert_eq!(slot.as_ref().unwrap().data, tile.data);
+        }
         let outside = source.read_tile_batch(&coords[4..], None).await.unwrap();
         assert_eq!(outside.len(), 2);
         assert!(outside.iter().all(|tile| tile.data.is_empty()));
