@@ -251,7 +251,7 @@ impl MosaicSource {
         // object_store mode (production: members are MinIO keys in one bucket,
         // `Backend::Store`) vs. HTTP mode (public COG URLs / tests, the default
         // `Backend::Http`). Both use the injected decoded-block memory budget.
-        let builder = MosaicTiler::builder(fixed).block_cache(block_cache);
+        let builder = MosaicTiler::builder(fixed).block_cache(block_cache.as_ref().clone());
         let tiler = match cfg.store {
             Some(store) => builder.backend(Backend::Store(store)).build(),
             None => builder.build(),
@@ -422,7 +422,7 @@ mod tests {
             srid,
             store: None,
         };
-        let cache = || Arc::new(BlockCache::new(async_geotiff::io::CacheConfig::default()));
+        let cache = || Arc::new(BlockCache::new(Default::default()));
         for srid in [None, Some(4326), Some(-1), Some(0), Some(3857)] {
             for bounds in [
                 [f64::NAN, 0.0, 1.0, 1.0],

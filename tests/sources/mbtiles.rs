@@ -760,8 +760,11 @@ mod mbtiles {
             {
                 let conn = rusqlite::Connection::open(file.path()).unwrap();
                 let length = MAX_DECODED_TILE_BYTES + 1;
-                conn.execute("INSERT INTO tiles VALUES (1, 0, 1, zeroblob(?1))", [length])
-                    .unwrap();
+                conn.execute(
+                    "INSERT INTO tiles VALUES (1, 0, 1, zeroblob(?1))",
+                    [i64::try_from(length).unwrap()],
+                )
+                .unwrap();
                 let mut encoder =
                     flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
                 std::io::copy(&mut std::io::repeat(0).take(length as u64), &mut encoder).unwrap();

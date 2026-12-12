@@ -105,6 +105,17 @@ impl RenderCamera {
         self.pitch = pitch;
         self
     }
+
+    pub(super) fn validate(self) -> Result<(), RenderRequestError> {
+        if [self.lon, self.lat, self.zoom, self.bearing, self.pitch]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            Ok(())
+        } else {
+            Err(RenderRequestError::NonFiniteCamera)
+        }
+    }
 }
 
 /// One render unit of work — a style + viewport + output configuration.
@@ -113,8 +124,8 @@ pub struct RenderRequest {
     /// Full MapLibre style JSON (already URL-rewritten via
     /// [`crate::styles::rewrite_urls`] if needed).
     pub style_json: String,
-    /// Use a fresh thread-affine native context for this job. Authenticated
-    /// per-render assets must not retain sprite/glyph state across callers.
+    /// Use a fresh runtime, map, and resource cache for this job. Authenticated
+    /// per-render assets must not retain tile, sprite, or glyph state across callers.
     /// This flag is set by the trusted application layer, not decoded from JSON.
     pub isolate_native_state: bool,
     pub camera: RenderCamera,
@@ -187,14 +198,7 @@ impl RenderRequest {
                 max: MAX_IMAGE_DIMENSION,
             });
         }
-        if !self.camera.lon.is_finite()
-            || !self.camera.lat.is_finite()
-            || !self.camera.zoom.is_finite()
-            || !self.camera.bearing.is_finite()
-            || !self.camera.pitch.is_finite()
-        {
-            return Err(RenderRequestError::NonFiniteCamera);
-        }
+        self.camera.validate()?;
         Ok(self)
     }
 }

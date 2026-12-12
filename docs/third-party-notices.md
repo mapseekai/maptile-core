@@ -27,11 +27,11 @@ Martin 采用 MIT / Apache-2.0 双许可，仓库保留其完整许可文本：[
 
 完整 MIT 版权与许可文本保留于 [`third_party/tileserver-rs/LICENSE`](../third_party/tileserver-rs/LICENSE)，分发上述文件及其衍生物时须随附保留。
 
-## MapLibre Native
+## mln-rs
 
-仓库内 [`third_party/maplibre-native-rs`](../third_party/maplibre-native-rs/README.md) 包含 `maplibre_native` 0.10.0 的 Rust/C++ 绑定源码，以及 RTTI、`NDEBUG` 和头文件缓存的构建修正。该绑定由 Yuri Astrakhan 与 MapLibre contributors 提供，采用 [MIT](../third_party/maplibre-native-rs/LICENSE-MIT) 或 [Apache-2.0](../third_party/maplibre-native-rs/LICENSE-APACHE) 许可。上游包的校验值和本地改动见该目录 README。
+`render` 使用 MapLibre 的 Rust 渲染引擎 [mln-rs](https://github.com/maplibre/mln-rs)。它采用 BSD-2-Clause 许可。分发二进制时须附上[版权声明、许可条件与免责声明](../third_party/mln-rs/LICENSE.md)。渲染池的离屏绘制流程也参考了 [Martin 的渲染器](https://github.com/maplibre/martin/blob/beffd5de6ff2b4df39134b5abff1203c27e4d705/crates/martin-core/src/resources/styles/renderer.rs)。
 
-`render` 特性链接 [MapLibre Native](https://github.com/maplibre/maplibre-native)（BSD-2-Clause）。分发含原生渲染器的构建产物时，须保留适用的版权声明，并附带 CMake 构建生成的 `mbgl-core.license`（包含 Boost 等传递依赖声明），详见 [原生渲染构建](development.md#原生渲染构建)。
+旧版使用的 Rust/C++ 绑定归 Yuri Astrakhan 与 MapLibre contributors 所有。历史许可保留于 [MIT](../third_party/maplibre-native-rs/LICENSE-MIT) 与 [Apache-2.0](../third_party/maplibre-native-rs/LICENSE-APACHE)。
 
 ## Cargo 依赖
 

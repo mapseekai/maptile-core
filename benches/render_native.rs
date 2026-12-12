@@ -42,52 +42,25 @@ fn report_lifecycle_counts(group_name: &str) {
     );
 }
 
-fn measure_renderer_cold_renders(
-    runtime: &Runtime,
-    pool: &RendererPool,
-    iterations: u64,
-) -> Duration {
-    let mut elapsed = Duration::ZERO;
-    for _ in 0..iterations {
-        // The measured call must reach the production rotation threshold.
-        // One success already exists from either the group prewarm or the
-        // preceding measured rotation; 30 more make the next call cold.
-        for _ in 0..30 {
-            black_box(render(runtime, pool, request(64, 48)).bytes.len());
-        }
-
-        let cold_request = request(64, 48);
-        let before = benchmark_lifecycle_counts();
-        let started = Instant::now();
-        black_box(render(runtime, pool, cold_request).bytes.len());
-        elapsed += started.elapsed();
-        let after = benchmark_lifecycle_counts();
-
-        assert_eq!(
-            after.renderer_constructions,
-            before.renderer_constructions + 1
-        );
-        assert_eq!(
-            after.successful_style_loads,
-            before.successful_style_loads + 1
-        );
-    }
-    elapsed
-}
-
 fn cold_first_render(criterion: &mut Criterion, runtime: &Runtime) {
-    // Groups execute sequentially and all jobs have completed before reset.
     reset_benchmark_lifecycle_counts();
-    let pool = pool(1);
-    black_box(render(runtime, &pool, request(64, 48)).bytes.len());
-
-    let mut group = criterion.benchmark_group("renderer_cold_rotation");
+    let mut group = criterion.benchmark_group("cold_first_render");
     group.throughput(Throughput::Elements(1));
     group.bench_function("64x48", |bencher| {
-        bencher.iter_custom(|iterations| measure_renderer_cold_renders(runtime, &pool, iterations));
+        bencher.iter_custom(|iterations| {
+            let mut elapsed = Duration::ZERO;
+            for _ in 0..iterations {
+                let request = request(64, 48);
+                let started = Instant::now();
+                let pool = pool(1);
+                black_box(render(runtime, &pool, request).bytes.len());
+                elapsed += started.elapsed();
+            }
+            elapsed
+        });
     });
     group.finish();
-    report_lifecycle_counts("renderer_cold_rotation");
+    report_lifecycle_counts("cold_first_render");
 }
 
 fn warm_same_style(criterion: &mut Criterion, runtime: &Runtime) {

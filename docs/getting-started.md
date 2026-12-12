@@ -97,5 +97,5 @@ cargo run --locked --features pmtiles --example archive_http -- http://127.0.0.1
 
 - 接入 MBTiles、PostGIS、CQL2 或 MVT 组合：[数据源与查询](sources.md)
 - 从 GeoParquet / FlatGeobuf 动态切片：[GeoParquet 与 FlatGeobuf](geoparquet.md)
-- 样式管理、MapLibre Native 出图与 COG/STAC：[地图与栅格渲染](rendering.md)
+- 样式管理、mln-rs 出图与 COG/STAC：[地图与栅格渲染](rendering.md)
 - 选择 Cargo features 与配置构建环境：[功能开关](features.md) · [开发与构建](development.md)

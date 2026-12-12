@@ -1,6 +1,6 @@
 # 地图与栅格渲染
 
-`maptile-core` 提供两类图像渲染能力：通过 MapLibre Native 按样式合成矢量/栅格地图图片，以及通过 Raster Style 渲染 COG、STAC 与 PostGIS OutDB 遥感影像瓦片。核心模块位于 [`src/render`](../src/render/mod.rs)、[`src/styles`](../src/styles/mod.rs) 与 [`src/raster/style`](../src/raster/style/mod.rs)。
+`maptile-core` 提供两类图像渲染能力：通过 mln-rs 按 MapLibre 样式合成矢量/栅格地图图片，以及通过 Raster Style 渲染 COG、STAC 与 PostGIS OutDB 遥感影像瓦片。核心模块位于 [`src/render`](../src/render/mod.rs)、[`src/styles`](../src/styles/mod.rs) 与 [`src/raster/style`](../src/raster/style/mod.rs)。
 
 ## 能力与 Feature 对应
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 样式读取与 URL 重写 | `LocalStyleStore`、`StyleStore`、`rewrite_urls`、`rewrite_style_for_native` | 默认 |
 | 视口解析与渲染请求 | `RenderRequest`、`RenderCamera`、`StaticTarget` | 默认 |
-| MapLibre Native 出图与覆盖物 | `RendererPool`、`MapLibreRenderer`、`OverlayItem` | `render` |
+| mln-rs 出图与覆盖物 | `RendererPool`、`MapLibreRenderer`、`OverlayItem` | `render` |
 | 单幅 COG 切片与点查 | `AsyncCogSource` | `agtiff` |
 | 固定成员栅格镶嵌 | `MosaicSource` | `agtiff` |
 | STAC 检索与动态镶嵌 | `StacSource` | `stac` |
@@ -63,10 +63,12 @@ required-features = ["render"]
 ```
 
 ```sh
-bash scripts/ci/maptile-render-cargo.sh run --locked --features render --example render_map
+cargo run --locked --features render --example render_map
 ```
 
-生产服务应在应用生命周期内复用单个 `RendererPool`，并确保样式中的瓦片、字体与精灵图 URL 对渲染进程可访问。实现见 [`src/render/pool.rs`](../src/render/pool.rs) 与 [`tests/render/native.rs`](../tests/render/native.rs)。
+服务可复用一个 `RendererPool`。使用默认加载器时，瓦片、字体和精灵图的 URL 需要能从渲染进程访问。应用自行提供这些资源时，使用 `RendererPool::with_resource_provider`，或同步入口 `MapLibreRenderer::with_resource_provider`。回调对托管请求调用 `respond`，可通过 `on_cancel` 取消后台读取。内置加载器会接手 `serves` 返回 `false` 或显式调用 `pass_through` 的请求。需要限制网络访问时，回调应接管所有网络请求，并给拒绝的 URL 返回错误。示例见[资源与像素测试](../tests/render/native.rs)。
+
+**本地资源权限。** `mln-rs 0.0.21` 直接用内置加载器处理文件、资产、MBTiles 和 PMTiles 地址。旧全局文件源对这些资源的拦截能力无法迁入网络回调。样式及它引用的 TileJSON 应来自可信来源。需要渲染第三方提供的样式时，在受限的独立进程中限制文件访问和网络出口。`isolate_native_state` 隔离的是资源缓存与地图状态。
 
 ## 样式与资源地址
 
@@ -136,7 +138,9 @@ bash scripts/ci/maptile-render-cargo.sh run --locked --features render --example
 | `default_size` | `(512, 512)` | 渲染器初始画布尺寸 |
 | `queue_depth_per_worker` | `4` | 单线程队列配额（总队列容量 = `max_concurrent * queue_depth_per_worker`） |
 
-`pool.render(req)` 默认入队超时 100 ms，`try_render_with_timeout(req, dur)` 可自定义入队超时；超时返回 `CapacityExhausted`，队列关闭或工作线程异常断开返回 `Render`。需要按请求隔离原生上下文时，由可信应用设置 `request.isolate_native_state = true`。
+`pool.render(req)` 默认最多等 100 ms 入队，`try_render_with_timeout(req, dur)` 可调整这个时长。入队超时返回 `CapacityExhausted`，队列关闭或工作线程异常断开返回 `Render`。原生渲染的 60 秒期限和 `render_until` 设置的调用方期限到期均返回可重试的 `MaptileError::Deadline`。同步入口会等待原生清理完成，这段等待可能超过渲染期限。
+
+同一工作线程在倍率变化时重建地图，以便重新选择 `{ratio}` 瓦片，同时复用原有 GPU 设备。需要按请求隔离原生上下文时，由可信应用设置 `request.isolate_native_state = true`。同步调用方可在阻塞线程调用 `MapLibreRenderer::close(self)`，等待当前会话和地图释放并取得清理结果。渲染池会在失败重置和工作线程退出时执行相同的清理。
 
 ### 独立栅格图像编码
 
@@ -173,7 +177,7 @@ bash scripts/ci/maptile-render-cargo.sh run --locked --features render --example
 关键约束：
 
 - **OutDB 缓存策略**：OutDB 每次请求实时查询资产，始终绕过共享瓦片缓存。配置中省略 `cache_zoom` 或设为 `CacheZoomRange::disabled()`（JSON：`{"minzoom":255,"maxzoom":0}`）；传入启用缓存的 `cache_zoom` 在打开时返回 `MaptileError::Config`。
-- **固定镶嵌范围与统计上限**：每瓦片先按成员 WGS84 范围筛选候选，但全局统计拉伸使用完整成员集并受 `async-geotiff` 0.13 默认 64 资产上限限制。详见 [固定栅格镶嵌与成员范围](sources.md#固定栅格镶嵌与成员范围)。
+- **固定镶嵌范围与统计上限**。每瓦片先按成员 WGS84 范围筛选候选。全局统计拉伸使用完整成员集，受 `async-geotiff` 默认 64 个资产的上限约束。详见 [固定栅格镶嵌与成员范围](sources.md#固定栅格镶嵌与成员范围)。
 
 实现见 [`stac.rs`](../src/sources/raster/stac.rs)、[`mosaic.rs`](../src/sources/raster/mosaic.rs) 与 [`outdb.rs`](../src/sources/postgres/outdb.rs)。
 

@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use async_geotiff::io::{BlockCache, CacheConfig};
+use async_geotiff::io::BlockCache;
 #[cfg(feature = "raster")]
 use gdal::DriverManager;
 #[cfg(feature = "raster")]
@@ -26,7 +26,7 @@ use object_store::local::LocalFileSystem;
 use tempfile::TempDir;
 
 fn make_block_cache() -> Arc<BlockCache> {
-    Arc::new(BlockCache::new(CacheConfig::default()))
+    Arc::new(BlockCache::new(Default::default()))
 }
 
 fn two_member_cfg(bounds: Option<[f64; 4]>) -> MosaicSourceConfig {

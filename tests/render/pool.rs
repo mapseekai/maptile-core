@@ -69,7 +69,11 @@ struct FakeBackend {
 impl RenderBackend for FakeBackend {
     type Output = usize;
 
-    fn render(&mut self, _request: &RenderRequest) -> MaptileResult<Self::Output> {
+    fn render(
+        &mut self,
+        _request: &RenderRequest,
+        _is_cancelled: &dyn Fn() -> bool,
+    ) -> MaptileResult<Self::Output> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(block) = self.block.take() {
             let _ = block.entered.send(());
@@ -86,11 +90,12 @@ impl RenderBackend for FakeBackend {
         Ok(self.calls.load(Ordering::SeqCst))
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> MaptileResult<()> {
         self.resets.fetch_add(1, Ordering::SeqCst);
         if self.reset_panic_once.swap(false, Ordering::SeqCst) {
             panic!("fake backend reset panic");
         }
+        Ok(())
     }
 }
 
@@ -151,7 +156,11 @@ async fn full_queue_applies_backpressure_until_a_message_is_received() {
     }
     impl RenderBackend for BlockFirstBackend {
         type Output = ();
-        fn render(&mut self, _request: &RenderRequest) -> MaptileResult<()> {
+        fn render(
+            &mut self,
+            _request: &RenderRequest,
+            _is_cancelled: &dyn Fn() -> bool,
+        ) -> MaptileResult<()> {
             if self.first {
                 self.first = false;
                 let _ = self.block.entered.send(());
@@ -164,7 +173,9 @@ async fn full_queue_applies_backpressure_until_a_message_is_received() {
             }
             Ok(())
         }
-        fn reset(&mut self) {}
+        fn reset(&mut self) -> MaptileResult<()> {
+            Ok(())
+        }
     }
     let group = spawn_worker_group(1, 1, {
         let block = block.clone();
@@ -243,7 +254,16 @@ fn already_cancelled_response_is_skipped() {
 }
 
 #[test]
-fn in_flight_cancellation_finishes_backend_call() {
+fn in_flight_cancellation_keeps_resources_until_backend_finishes() {
+    struct MarkDrop(Arc<AtomicBool>);
+
+    impl Drop for MarkDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let keepalive_dropped = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
     let resets = Arc::new(AtomicUsize::new(0));
     let (block, control) = test_block_pair();
@@ -265,16 +285,18 @@ fn in_flight_cancellation_finishes_backend_call() {
         .send(WorkerMessage::Render(RenderJob {
             request: request(),
             response,
-            keepalive: None,
+            keepalive: Some(Box::new(MarkDrop(keepalive_dropped.clone()))),
         }))
         .unwrap();
 
     control.wait_entered();
     drop(cancelled);
+    assert!(!keepalive_dropped.load(Ordering::SeqCst));
     control.release();
     group.shutdown_and_join();
 
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(keepalive_dropped.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -371,10 +393,16 @@ fn final_group_drop_joins_every_worker() {
     struct DropBackend(Arc<AtomicUsize>);
     impl RenderBackend for DropBackend {
         type Output = ();
-        fn render(&mut self, _request: &RenderRequest) -> MaptileResult<()> {
+        fn render(
+            &mut self,
+            _request: &RenderRequest,
+            _is_cancelled: &dyn Fn() -> bool,
+        ) -> MaptileResult<()> {
             Ok(())
         }
-        fn reset(&mut self) {}
+        fn reset(&mut self) -> MaptileResult<()> {
+            Ok(())
+        }
     }
     impl Drop for DropBackend {
         fn drop(&mut self) {

@@ -67,8 +67,9 @@ pub use crate::raster::RasterImage;
 #[cfg(feature = "render")]
 pub use crate::render::{
     GeoPoint, MapLibreRenderer, MarkerOverlay, OverlayItem, PathOverlay, PoolConfig, RendererPool,
-    calculate_bounds as calculate_overlay_bounds, decode_polyline, draw_overlays, expand_overlays,
-    parse_geojson, parse_marker, parse_path,
+    ResourceError, ResourceErrorReason, ResourceKind, ResourceProvider, ResourceRequest,
+    ResourceResponse, calculate_bounds as calculate_overlay_bounds, decode_polyline, draw_overlays,
+    expand_overlays, parse_geojson, parse_marker, parse_path,
 };
 pub use crate::render::{
     ParseRenderFormatError, RenderCamera, RenderFormat, RenderRequest, RenderRequestError,

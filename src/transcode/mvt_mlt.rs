@@ -57,8 +57,9 @@ fn protobuf_fields(
         if wire == WireType::LengthDelimited {
             field(tag, wire, take_frame(&mut input)?)?;
         } else {
+            let value = input;
             skip_field(wire, tag, &mut input, DecodeContext::default()).map_err(transcode_error)?;
-            field(tag, wire, &[])?;
+            field(tag, wire, &value[..value.len() - input.len()])?;
         }
     }
     Ok(())
@@ -77,8 +78,25 @@ fn check_mvt_wire(bytes: &[u8], mut remaining: usize) -> MaptileResult<()> {
             (1, LengthDelimited) | (5 | 15, Varint) => Ok(()),
             (2, LengthDelimited) => {
                 charge(&mut remaining, 256)?;
-                protobuf_fields(data, |tag, wire, _| match (tag, wire) {
-                    (1 | 3, Varint) | (2 | 4, Varint | LengthDelimited) => Ok(()),
+                let mut tag_bytes = 0;
+                let mut geometry_bytes = 0;
+                let mut last_packed_field = None;
+                protobuf_fields(data, |tag, wire, record| match (tag, wire) {
+                    (1 | 3, Varint) => Ok(()),
+                    (2 | 4, Varint | LengthDelimited) => {
+                        let total = if tag == 2 {
+                            &mut tag_bytes
+                        } else {
+                            &mut geometry_bytes
+                        };
+                        // fast-mvt may copy the previous run when a split field resumes.
+                        if last_packed_field != Some(tag) {
+                            charge(&mut remaining, *total)?;
+                        }
+                        *total += record.len();
+                        last_packed_field = Some(tag);
+                        Ok(())
+                    }
                     _ => Err(unsupported("MVT feature field")),
                 })
             }
@@ -120,7 +138,10 @@ fn zigzag_decode(value: u32) -> i32 {
     ((value >> 1) as i32) ^ (-((value & 1) as i32))
 }
 
-fn check_mvt_geometry_commands(geom_type: Option<i32>, commands: &[u32]) -> MaptileResult<()> {
+fn check_mvt_geometry_commands(
+    geom_type: Option<i32>,
+    mut commands: impl Iterator<Item = u32>,
+) -> MaptileResult<()> {
     use crate::sources::mvt::proto::GeomType;
     let Ok(kind) = GeomType::try_from(geom_type.unwrap_or(GeomType::Unknown as i32)) else {
         return Err(transcode_error("unknown MVT geometry type"));
@@ -131,19 +152,12 @@ fn check_mvt_geometry_commands(geom_type: Option<i32>, commands: &[u32]) -> Mapt
     ) {
         return Err(transcode_error("unsupported MVT geometry type"));
     }
-    if commands.is_empty() {
-        return Ok(());
-    }
-
-    let mut idx = 0usize;
     let mut has_move = false;
     let mut cursor = Coord { x: 0i32, y: 0i32 };
     let mut pending_ring = false;
     let mut polygon_ring_points = 0usize;
 
-    while idx < commands.len() {
-        let header = commands[idx];
-        idx += 1;
+    while let Some(header) = commands.next() {
         let cmd_id = header & 0x7;
         let cmd_count = usize::try_from(header >> 3)
             .map_err(|_| transcode_error("MVT command repeat count overflows usize"))?;
@@ -162,16 +176,12 @@ fn check_mvt_geometry_commands(geom_type: Option<i32>, commands: &[u32]) -> Mapt
                 } else if kind == GeomType::Point || !has_move {
                     return Err(transcode_error("unexpected MVT LineTo command"));
                 }
-                let param_len = cmd_count.checked_mul(2).ok_or_else(|| {
-                    transcode_error(format!("MVT {op} parameter length overflow"))
-                })?;
-                let next_idx = idx
-                    .checked_add(param_len)
-                    .filter(|&end| end <= commands.len())
-                    .ok_or_else(|| {
-                        transcode_error(format!("truncated MVT {op} geometry parameters"))
-                    })?;
-                for &[dx, dy] in commands[idx..next_idx].as_chunks::<2>().0 {
+                for _ in 0..cmd_count {
+                    let (Some(dx), Some(dy)) = (commands.next(), commands.next()) else {
+                        return Err(transcode_error(format!(
+                            "truncated MVT {op} geometry parameters"
+                        )));
+                    };
                     cursor.x = cursor.x.checked_add(zigzag_decode(dx)).ok_or_else(|| {
                         transcode_error(format!("MVT {op} X coordinate overflow"))
                     })?;
@@ -179,7 +189,6 @@ fn check_mvt_geometry_commands(geom_type: Option<i32>, commands: &[u32]) -> Mapt
                         transcode_error(format!("MVT {op} Y coordinate overflow"))
                     })?;
                 }
-                idx = next_idx;
                 if is_move {
                     has_move = true;
                     if kind == GeomType::Polygon {
@@ -479,6 +488,20 @@ mod tests {
     use crate::transcode::transcode_async;
     use geo_types::{LineString, MultiLineString};
     use mlt_core::fast_mvt::MvtValue;
+
+    #[test]
+    fn wire_budget_counts_resumed_feature_fields() {
+        // The same feature stores its tags in two records around the geometry.
+        let feature = [0x12, 2, 0, 0, 0x22, 3, 9, 2, 2, 0x10, 1, 0x10, 0];
+        let mut tile = vec![0x1a, 15, 0x12, 13];
+        tile.extend(feature);
+        let wire_and_headers = 4 * tile.len() + 2 * 256;
+        assert!(check_mvt_wire(&tile, wire_and_headers + 2).is_ok());
+        assert!(matches!(
+            check_mvt_wire(&tile, wire_and_headers + 1),
+            Err(MaptileError::Resource(_))
+        ));
+    }
 
     #[test]
     fn mlt_parsing_and_decoding_budgets_return_resource_errors() {

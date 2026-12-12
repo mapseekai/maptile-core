@@ -15,7 +15,9 @@ GeoParquet 与 FlatGeobuf 共用 DuckDB 连接池与切片管线：核心实现�
 
 ## 准备 DuckDB 扩展
 
-[Cargo.lock](../Cargo.lock) 锁定 `duckdb 1.10506.1`（对应 DuckDB 1.5.6），Parquet 已随 DuckDB 编译内置。几何源需要与版本和平台匹配的签名 **Spatial** 扩展；直接读取不可变 HTTP/S3 对象还需 **HTTPFS** 扩展。数据源仅加载已安装的扩展，不自动联网下载。
+[Cargo.lock](../Cargo.lock) 锁定 `duckdb 1.20001.0`，对应内置 Parquet 的 DuckDB 2.0.1 官方共享库。几何源需要与版本和平台匹配的签名 **Spatial** 扩展；直接读取不可变 HTTP/S3 对象还需 **HTTPFS** 扩展。数据源仅加载已安装的扩展，不自动联网下载。
+
+在受支持的平台上，Cargo 构建时获取精确版本的官方共享库。离线构建可用 `DUCKDB_LIB_DIR` 指向已经解压的 DuckDB 2.0.1 库目录。独立分发二进制时，把对应的 `libduckdb.dylib`、`libduckdb.so` 或 `duckdb.dll` 安装到应用的动态加载路径。此库与签名 Spatial 使用相同的发行构建，也适用于普通 Rust Debug 配置。
 
 使用运行服务的同一系统账户检查或安装扩展：
 

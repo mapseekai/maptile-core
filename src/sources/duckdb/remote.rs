@@ -470,7 +470,7 @@ fn snapshot_transport_error(error: reqwest::Error) -> MaptileError {
 
 pub(super) fn configure_httpfs_connection(conn: &Connection, timeout_ms: u64) -> MaptileResult<()> {
     conn.execute_batch(&format!(
-        "SET http_proxy = ''; SET http_retries = 0; SET http_timeout = {}; SET force_download = false; SET force_download_threshold = 0; SET auto_fallback_to_full_download = false; SET unsafe_disable_etag_checks = false; SET enable_http_metadata_cache = true; SET enable_external_file_cache = false; SET enable_http_logging = false; SET enable_server_cert_verification = true; SET enable_curl_server_cert_verification = true;",
+        "SET http_proxy = ''; SET http_retries = 0; SET http_timeout = {}; SET force_download = false; SET force_download_threshold = 0; SET auto_fallback_to_full_download = false; SET unsafe_disable_etag_checks = false; SET enable_http_metadata_cache = true; SET enable_external_file_cache = false; SET enable_logging = false; SET enable_server_cert_verification = true; SET enable_curl_server_cert_verification = true;",
         timeout_ms.div_ceil(1000)
     )).map_err(|_| config("cannot configure DuckDB HTTPFS"))
 }

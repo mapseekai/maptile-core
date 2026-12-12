@@ -69,7 +69,7 @@ cargo run --release --locked --example composite_decode_pressure -- 96 2400 both
 | 基准目标 | 覆盖内容 | 运行命令 |
 | --- | --- | --- |
 | [`benches/wkb_mvt_compare.rs`](../benches/wkb_mvt_compare.rs) | 1,000 点要素、1,000×50 顶点多边形的 WKB→MVT 编码 | `cargo bench --locked --bench wkb_mvt_compare` |
-| [`benches/render_native.rs`](../benches/render_native.rs) | 原生渲染器冷轮换、同样式热渲染、混合尺寸及 2 worker / 4 job 并发池 | `cargo bench --locked --features render-bench --bench render_native` |
+| [`benches/render_native.rs`](../benches/render_native.rs) | 新建渲染池的首帧、同样式热渲染、混合尺寸及 2 worker / 4 job 并发池 | `cargo bench --locked --features render-bench --bench render_native` |
 
 `render_native` 需要完整原生渲染环境，CI 或独立目录构建方式见 [开发与构建](development.md#原生渲染构建)。
 

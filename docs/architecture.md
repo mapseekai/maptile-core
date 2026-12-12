@@ -45,11 +45,11 @@
 | 栅格覆盖导出并发 | `sources::raster_coverage::configure_concurrency`（`agtiff`） | `2` | 进程级一次性配置 |
 | 共享阻塞任务（编解码、异步栅格编码、CPU 阻塞任务） | `transport::configure_blocking_concurrency` | CPU 并行度，上限 `16` | 首次使用前一次性配置（允许 >16，须在 Tokio 信号量上限内），重复或滞后调用返回 `Config` |
 | PostGIS 批量 SQL | `PoolSettings::batch_concurrency` | `2` / 池 | 同池克隆共享，独立 `connect` 池互不共享；不占在线 `get_tile` 额度，但共用连接池容量 |
-| MapLibre Native 渲染 | `PoolConfig::max_concurrent` | `4` | 独立工作线程池与有界队列，入队超时返回 `CapacityExhausted` |
+| mln-rs 渲染 | `PoolConfig::max_concurrent` | `4` | 独立工作线程池与有界队列，入队超时返回 `CapacityExhausted` |
 
 补充约束：
 
-- 取消 COG 点查或覆盖导出会停止等待对象读取；若取消时可能仍有原生解码或投影在运行（`async-geotiff` 0.13 仅暴露当前 reader 的活跃计数），该 reader 会暂时拒绝新请求直至排空，不影响其他 COG 实例。
+- 取消 COG 点查或覆盖导出会停止等待对象读取。若原生解码或投影可能仍在运行，该 reader 会依据 `async-geotiff` 提供的活跃计数暂时拒绝新请求，直到排空。其他 COG 实例仍可接收请求。
 - `raster::encode::to_png_async`、`to_jpeg_async`、`to_webp_async` 共用 `configure_blocking_concurrency` 名额。取消尚未开始的等待不占名额；已开始编码会持有名额至结束。已在阻塞池中的代码应直接调用同步编码函数，避免自死锁。
 - 取消等待者不会提前释放仍在运行的阻塞任务或 SQL 清理名额。PostGIS 取消查询后若无法确认后端已停止，该连接池停止新的批量准入（不影响其他池）；运维核实数据库无残留查询后再重建连接池。
 
