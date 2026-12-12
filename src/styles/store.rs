@@ -246,8 +246,10 @@ fn tile_format_extension(fmt: crate::sources::TileFormat) -> &'static str {
 /// Relative glyph and sprite paths are prefixed with `base_url` without
 /// forwarding the query string because the renderer supplies its own auth.
 ///
-/// Only URLs with a matching registered data ID are rewritten. Unregistered
-/// IDs in `/data/` URLs emit a warning.
+/// Only the URL path is matched against registered data IDs. Query strings and
+/// fragments are ignored and never forwarded to the tile template. Unregistered
+/// IDs in `/data/` paths emit a warning. For example, `/data/roads.json?v=1`
+/// selects `roads`, while `/map.json?next=/data/roads.json` is left unchanged.
 pub fn rewrite_style_for_native(style: &Value, base_url: &str, catalog: &CatalogSnapshot) -> Value {
     let mut style = style.clone();
     let base_url = base_url.trim_end_matches('/').to_string();
@@ -272,6 +274,22 @@ pub fn rewrite_style_for_native(style: &Value, base_url: &str, catalog: &Catalog
     style
 }
 
+fn native_source_id(url: &str) -> Option<&str> {
+    let resource = url.split(['?', '#']).next()?;
+    let name = if let Some(name) = resource.strip_prefix("/data/") {
+        name
+    } else {
+        // Skip the authority delimiter so a host named `data` cannot match the route.
+        let rest = match resource.split_once("://") {
+            Some((scheme, rest)) if !scheme.contains('/') => rest,
+            _ => resource.strip_prefix("//").unwrap_or(resource),
+        };
+        rest.rsplit_once("/data/")?.1
+    };
+    let id = name.strip_suffix(".json").unwrap_or(name);
+    (!id.is_empty()).then_some(id)
+}
+
 fn rewrite_source_for_native(
     source_id: &str,
     source_config: &mut Value,
@@ -281,29 +299,16 @@ fn rewrite_source_for_native(
     let Some(obj) = source_config.as_object_mut() else {
         return;
     };
-    let url: String = match obj.get("url") {
-        Some(Value::String(u)) => u.clone(),
-        _ => return,
-    };
-
-    // Match `/data/<id>(.json)?`, optionally with leading scheme+host.
-    let data_id: Option<&str> = if let Some(rest) = url.strip_prefix("/data/") {
-        Some(rest.strip_suffix(".json").unwrap_or(rest))
-    } else if url.contains("/data/") {
-        url.rsplit("/data/")
-            .next()
-            .map(|s| s.strip_suffix(".json").unwrap_or(s))
-    } else {
-        None
-    };
-    let Some(id) = data_id.filter(|s| !s.is_empty()) else {
+    let Some(id) = obj
+        .get("url")
+        .and_then(Value::as_str)
+        .and_then(native_source_id)
+    else {
         return;
     };
 
     let Some(descriptor) = catalog.describe(id) else {
-        tracing::warn!(
-            "style source `{source_id}` references `{url}`; data source `{id}` not registered"
-        );
+        tracing::warn!("style source `{source_id}` references unregistered data source `{id}`");
         return;
     };
     let format = descriptor.info.format;
@@ -824,6 +829,45 @@ mod tests {
             out["sources"]["s1"]["tiles"][0],
             json!("https://m.local/data/protomaps/{z}/{x}/{y}.pbf")
         );
+    }
+
+    #[test]
+    fn rewrite_for_native_ignores_data_references_outside_the_path() {
+        let snapshot = snapshot_with_source("roads", TileFormat::Mvt);
+        for url in [
+            "https://example.org/map.json?next=/data/roads.json",
+            "https://example.org/map.json#/data/roads.json",
+            "/data/unknown.json?next=/data/roads.json",
+            "https://upstream/data/unknown.json?next=/data/roads.json",
+            "https://data/roads.json",
+            "//data/roads.json",
+        ] {
+            let style = json!({"sources": {"s": {"type": "vector", "url": url}}});
+            let out = rewrite_style_for_native(&style, "https://m.local", &snapshot);
+            assert_eq!(out, style, "{url}");
+        }
+    }
+
+    #[test]
+    fn rewrite_for_native_uses_the_registered_path_before_query_or_fragment() {
+        let snapshot = snapshot_with_source("roads", TileFormat::Mvt);
+        for url in [
+            "/data/roads.json?v=1#meta",
+            "https://upstream/data/roads?next=/data/unknown.json",
+            "https://upstream/maps/data/roads.json#/data/unknown.json",
+            "/proxy/https://data/roads.json",
+            "https://example.org/proxy/https://data/roads.json",
+        ] {
+            let style = json!({"sources": {"s": {"type": "vector", "url": url}}});
+            let out = rewrite_style_for_native(&style, "https://m.local", &snapshot);
+            let source = &out["sources"]["s"];
+            assert!(source.get("url").is_none(), "{url}");
+            assert_eq!(
+                source["tiles"],
+                json!(["https://m.local/data/roads/{z}/{x}/{y}.pbf"]),
+                "{url}"
+            );
+        }
     }
 
     #[test]
