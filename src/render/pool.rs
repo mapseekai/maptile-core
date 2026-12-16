@@ -5,7 +5,7 @@
 //! backpressure while allowing idle workers to pick up any request.
 
 use crate::error::{MaptileError, MaptileResult};
-use crate::render::native::{MapLibreRenderer, SharedResourceProvider, create_runtime};
+use crate::render::native::{MapLibreRenderer, SharedResourceProvider, create_context};
 use crate::render::{RenderRequest, RenderedImage, ResourceProvider};
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -219,7 +219,7 @@ where
 
 struct WorkerState {
     default_size: (u32, u32),
-    runtime: mln_rs::Runtime,
+    context: mln_rs::Context,
     provider: Option<SharedResourceProvider>,
     renderer: Option<MapLibreRenderer>,
 }
@@ -235,10 +235,10 @@ impl RenderBackend for WorkerState {
         let pixel_ratio = f32::from(request.scale);
         let renderer = match &mut self.renderer {
             Some(renderer) => renderer,
-            slot @ None => slot.insert(MapLibreRenderer::with_runtime(
+            slot @ None => slot.insert(MapLibreRenderer::with_context(
                 self.default_size,
                 pixel_ratio,
-                self.runtime.clone(),
+                self.context.clone(),
                 self.provider.clone(),
             )?),
         };
@@ -267,7 +267,7 @@ impl RendererPool {
 
     /// Build a pool whose workers share one provider for their network resources.
     ///
-    /// Each isolated job gets its own runtime and resource cache. The
+    /// Each isolated job gets its own context and resource cache. The
     /// provider may receive callbacks concurrently, including from isolated jobs.
     /// Local file, asset and archive URLs use the engine's built-in loaders.
     /// Use trusted styles and source metadata, or isolate the rendering process.
@@ -316,13 +316,13 @@ impl RendererPool {
     fn build(cfg: PoolConfig, provider: Option<SharedResourceProvider>) -> MaptileResult<Self> {
         let validated = cfg.validated()?;
         let default_size = cfg.default_size;
-        let runtime = create_runtime(provider.clone())?;
+        let context = create_context(provider.clone())?;
         let workers = spawn_worker_group(
             validated.worker_count,
             validated.queue_capacity,
             move |_| WorkerState {
                 default_size,
-                runtime: runtime.clone(),
+                context: context.clone(),
                 provider: provider.clone(),
                 renderer: None,
             },

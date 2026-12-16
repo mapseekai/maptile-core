@@ -2,6 +2,15 @@
 
 记录各版本的主要变更与破坏性迁移说明。现行 API 与 feature 组合见 [README](../README.md)。
 
+## 0.6.0 — 2026-12-16
+
+### 升级说明
+
+- 渲染后端升至 `mln-rs 0.0.26`。自定义 provider 通过 `ResourceResponse.caching` 设置到期时间和重新验证策略，通过 `ResourceError::new` 构造错误。`render` 重导出 `Resource`、`Timestamp` 和 `ResourceCaching`。见[渲染迁移说明](development.md#原生渲染构建)。
+- MBTiles 工具升至 `mbtiles 0.23`，与渲染器的 SQLite 缓存统一使用 `rusqlite 0.40`。带哈希的归档覆盖了工具写入和数据源读取的往返测试。
+- PMTiles 升至 `0.28.1`，本地、HTTP 和对象存储后端使用 64 位读取偏移。MLT 升至 `0.28.1`，Arrow 和 Parquet 升至 `60`。
+- PostgreSQL 连接池升至 `deadpool-postgres 0.15`，rustls 改用 `aws-lc-rs`。COG 读取和 MVT 组合分别升至 `async-geotiff 0.14.2` 和 `composite-mvt 0.4.2`。
+
 ## 0.5.0 — 2026-12-13
 
 ### 升级说明

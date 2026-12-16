@@ -149,8 +149,11 @@ fn symlink_cycle_keeps_walk_context() {
     symlink(tmp.path(), &cycle).unwrap();
     let error = discovery::scan(tmp.path()).unwrap_err();
     let prefix = format!("walkdir failed under {}:", tmp.path().display());
+    let cycle = cycle.display().to_string();
     assert!(matches!(&error, MaptileError::Config(message)
-        if message.starts_with(&prefix) && message.contains("File system loop found")));
+        if message.starts_with(&prefix)
+            && message.contains(&cycle)
+            && message.to_ascii_lowercase().contains("file system loop")));
 }
 
 #[cfg(unix)]

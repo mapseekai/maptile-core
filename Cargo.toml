@@ -1,6 +1,6 @@
 [package]
 name = "maptile-core"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.98.1"
 description = "Composable tile sources, dynamic GeoParquet tiling, caching, and map rendering"
@@ -11,31 +11,32 @@ publish = false
 
 [dependencies]
 arc-swap = "1.9"
-composite-mvt = { version = "=0.4.1", default-features = false }
+composite-mvt = { version = "=0.4.2", default-features = false }
 tokio-util = { version = "0.7", features = ["rt"] }
 async-trait = "0.1"
-async-geotiff = { version = "=0.14.1", default-features = false, features = ["proj", "mosaic", "webp", "jpeg"], optional = true }
+async-geotiff = { version = "=0.14.2", default-features = false, features = ["proj", "mosaic", "webp", "jpeg"], optional = true }
 blake3 = "1.8"
 brotli = { version = "9", default-features = false, features = ["std"] }
 bytes = "1"
-cql2 = { package = "martin-vendored-cql2", version = "=0.6.2" }
+cql2 = { package = "martin-vendored-cql2", version = "=0.6.3" }
 flate2 = "1"
 futures-util = "0.3"
 hex = "0.4"
 indexmap = "2"
-walkdir = "2"
+walkdir = "3.1"
 zstd = { version = "0.14", default-features = false, optional = true }
-mbtiles = { version = "0.19.1", default-features = false, optional = true }
+# MBTiles 0.24 requires a newer rusqlite than mln-rs allows with sqlite-cache.
+mbtiles = { version = "0.23.0", default-features = false, optional = true }
 # Keep the shared store type aligned with async-geotiff and PMTiles.
 object_store = { version = "0.14.2", optional = true }
-pmtiles = { version = "0.24.1", default-features = false, features = ["mmap-async-tokio", "iter-async", "moka", "tilejson", "write", "http-async", "reqwest-rustls", "brotli"], optional = true }
+pmtiles = { version = "0.28.1", default-features = false, features = ["mmap-async-tokio", "iter", "moka", "tilejson", "write", "http-async", "reqwest-rustls", "brotli"], optional = true }
 proj = { version = "0.32", optional = true }
 prost = "0.14"
 strum = { version = "0.28", features = ["derive"] }
 regex = "1.13"
 raster-style = "=0.4.0"
 deadpool = { version = "=0.13.1", default-features = false, features = ["managed", "rt_tokio_1"], optional = true }
-deadpool-postgres = { version = "0.14", features = ["rt_tokio_1"], optional = true }
+deadpool-postgres = { version = "0.15", features = ["rt_tokio_1"], optional = true }
 duckdb = { version = "~1.20001.0", default-features = false, features = ["download-lib"], optional = true }
 gdal = { version = "0.19", optional = true }
 gdal-sys = { version = "0.12", optional = true }
@@ -43,17 +44,17 @@ geo-types = { version = "0.7", optional = true }
 geozero = { version = "0.15", default-features = false, features = ["with-wkb", "with-mvt"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 flume = { version = "0.12", optional = true }
-mlt-core = { version = "=0.24.0", optional = true }
+mlt-core = { version = "=0.28.1", optional = true }
 ndarray = "0.17"
 moka = { version = "0.12", features = ["future"] }
-notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
-parquet = { version = "59", default-features = false, features = ["arrow", "async"], optional = true }
-arrow-array = { version = "59", optional = true }
-arrow-schema = { version = "59", optional = true }
+notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
+parquet = { version = "60", default-features = false, features = ["arrow", "async"], optional = true }
+arrow-array = { version = "60", optional = true }
+arrow-schema = { version = "60", optional = true }
 pg_escape = { version = "0.1", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 prometheus = { version = "0.14", optional = true }
-rustls = { version = "0.23.45", default-features = false, features = ["ring"], optional = true }
+rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 semver = { version = "1", optional = true }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"], optional = true }
@@ -72,14 +73,14 @@ tempfile = { version = "3", optional = true }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
-mln-rs = { version = "=0.0.21", default-features = false, features = ["d3d12"], optional = true }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+mln-rs = { version = "=0.0.26", default-features = false, features = ["d3d12"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-mln-rs = { version = "=0.0.21", default-features = false, features = ["metal"], optional = true }
+mln-rs = { version = "=0.0.26", default-features = false, features = ["metal"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-mln-rs = { version = "=0.0.21", default-features = false, features = ["vulkan"], optional = true }
+mln-rs = { version = "=0.0.26", default-features = false, features = ["vulkan"], optional = true }
 
 [features]
 default = []
@@ -99,7 +100,7 @@ raster = ["dep:gdal", "dep:gdal-sys", "agtiff"]
 # sources move onto this; outdb stays on `raster` (gdal). ObjectReader is
 # re-exported from async_geotiff::io since v0.0.6.
 agtiff = ["dep:async-geotiff", "dep:object_store", "dep:proj", "dep:reqwest"]
-render = ["dep:flume", "dep:mln-rs"]
+render = ["dep:flume", "dep:mln-rs", "mln-rs/sqlite-cache"]
 # Benchmark-only renderer lifecycle instrumentation. Non-default so normal
 # render builds contain neither counters nor their API.
 render-bench = ["render"]
@@ -111,17 +112,21 @@ stac = ["agtiff", "dep:reqwest"]
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 quick-xml = "0.42"
 tower = {version = "0.5", features = ["util"]}
-arrow-array = "59"
-arrow-schema = "59"
-parquet = { version = "59", default-features = false, features = ["arrow", "async"] }
+arrow-array = "60"
+arrow-schema = "60"
+parquet = { version = "60", default-features = false, features = ["arrow", "async"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 criterion = { version = "0.8", default-features = false, features = ["plotters", "cargo_bench_support"] }
 futures = "0.3"
 # Keep SQLite aligned with the renderer and MBTiles.
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
 tempfile = "3"
 tiff = { version = "0.11", default-features = false }
 tokio = { version = "1.53.1", features = ["full", "macros", "test-util"] }
+
+# DuckDB release extensions require the release library, including in dev/test builds.
+[profile.dev.package.libduckdb-sys]
+debug = false
 
 [[bench]]
 name = "wkb_mvt_compare"

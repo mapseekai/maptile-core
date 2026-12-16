@@ -28,10 +28,11 @@ struct FileBackend {
 impl pmtiles::AsyncBackend for FileBackend {
     async fn read(
         &self,
-        offset: usize,
+        offset: u64,
         length: usize,
     ) -> pmtiles::PmtResult<pmtiles::BackendResponse> {
-        if length > crate::transport::MAX_DECODED_TILE_BYTES || offset.checked_add(length).is_none()
+        if length > crate::transport::MAX_DECODED_TILE_BYTES
+            || offset.checked_add(length as u64).is_none()
         {
             return Err(pmtiles::PmtError::Reading(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -51,12 +52,12 @@ impl pmtiles::AsyncBackend for FileBackend {
                 #[cfg(unix)]
                 let count = {
                     use std::os::unix::fs::FileExt;
-                    file.read_at(&mut data[read..], (offset + read) as u64)?
+                    file.read_at(&mut data[read..], offset + read as u64)?
                 };
                 #[cfg(windows)]
                 let count = {
                     use std::os::windows::fs::FileExt;
-                    file.seek_read(&mut data[read..], (offset + read) as u64)?
+                    file.seek_read(&mut data[read..], offset + read as u64)?
                 };
                 if count == 0 {
                     break;

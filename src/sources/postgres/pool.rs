@@ -445,7 +445,7 @@ fn build_rustls_config() -> MaptileResult<rustls::ClientConfig> {
         let _ = roots.add(cert);
     }
     let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|e| MaptileError::Config(format!("TLS protocol versions: {e}")))?

@@ -275,9 +275,11 @@ async fn renders_managed_vector_and_raster_fixture_pixels_as_png_tile() {
     let tile = pool.render(north_east).await.unwrap();
     let rgba = decode(&tile.bytes).to_rgba8();
     assert_eq!(rgba.dimensions(), (1024, 1024));
-    for (x, y) in [(16, 16), (1007, 16), (16, 1007)] {
+    for (x, y) in [(16, 16), (1007, 16), (64, 959)] {
         assert_pixel_near(rgba.get_pixel(x, y).0, [34, 197, 94, 255]);
     }
+    // The point at (0°, 0°) overlaps the southwest corner of this tile.
+    assert_pixel_near(rgba.get_pixel(16, 1007).0, [0, 85, 255, 255]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
