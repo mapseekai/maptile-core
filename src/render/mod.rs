@@ -52,8 +52,9 @@ pub use overlay::{
 pub use encode::encode_rgba;
 #[cfg(feature = "render")]
 pub use mln_rs::mln_engine::storage::{
-    Kind as ResourceKind, ResourceError, Response as ResourceResponse,
-    response::Reason as ResourceErrorReason,
+    Kind as ResourceKind, Resource, ResourceError, Response as ResourceResponse,
+    chrono::Timestamp,
+    response::{Caching as ResourceCaching, Reason as ResourceErrorReason},
 };
 #[cfg(feature = "render")]
 pub use mln_rs::{ResourceProvider, ResourceRequest};

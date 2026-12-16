@@ -58,6 +58,60 @@ mod mbtiles {
     }
 
     #[tokio::test]
+    async fn tool_writes_a_hashed_archive_that_the_source_reads() {
+        use ::mbtiles::{init_mbtiles_schema, sqlx::Connection};
+        use maptile_core::prelude::mbtiles_tools::{CopyDuplicateMode, MbtType, Mbtiles};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("written.mbtiles");
+        let archive = Mbtiles::new(&path).unwrap();
+        let mut writer = archive.open_or_new().await.unwrap();
+        init_mbtiles_schema(&mut writer, MbtType::FlatWithHash, true)
+            .await
+            .unwrap();
+        for (key, value) in [
+            ("name", "written"),
+            ("format", "png"),
+            ("bounds", "-180,-85,180,85"),
+        ] {
+            archive
+                .set_metadata_value(&mut writer, key, value)
+                .await
+                .unwrap();
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        archive
+            .insert_tiles(
+                &mut writer,
+                MbtType::FlatWithHash,
+                CopyDuplicateMode::Abort,
+                &[(1, 0, 1, png.as_slice())],
+            )
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+
+        let source = MbtilesSource::open(MbtilesConfig {
+            id: "written".into(),
+            path,
+            serve_as: None,
+            description: None,
+        })
+        .await
+        .unwrap();
+        let tile = source
+            .get_tile(TileCoord { z: 1, x: 0, y: 1 }, None)
+            .await
+            .unwrap();
+        assert_eq!(tile.info.format, TileFormat::Png);
+        assert_eq!(tile.data.as_ref(), png.as_slice());
+    }
+
+    #[tokio::test]
     async fn shutdown_waits_for_cancelled_archive_inspection() {
         use maptile_core::{
             cache::{ContentVersion, TileCache},

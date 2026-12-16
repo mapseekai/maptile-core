@@ -26,10 +26,10 @@ struct HttpBackend {
 }
 
 impl AsyncBackend for HttpBackend {
-    async fn read(&self, offset: usize, length: usize) -> PmtResult<BackendResponse> {
-        let end = offset
-            .checked_add(length)
-            .and_then(|end| end.checked_sub(1))
+    async fn read(&self, offset: u64, length: usize) -> PmtResult<BackendResponse> {
+        let end = length
+            .checked_sub(1)
+            .and_then(|last| offset.checked_add(last as u64))
             .ok_or_else(|| {
                 PmtError::Reading(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
@@ -90,9 +90,9 @@ impl AsyncBackend for HttpBackend {
             .map_err(reqwest::Error::without_url)?
         {
             if chunk.len() > expected - bytes.len() {
-                return Err(PmtError::ResponseBodyTooLong(
-                    bytes.len().saturating_add(chunk.len()),
+                return Err(PmtError::UnexpectedNumberOfBytesReturned(
                     expected,
+                    bytes.len().saturating_add(chunk.len()),
                 ));
             }
             bytes.extend_from_slice(&chunk);
@@ -110,11 +110,7 @@ impl AsyncBackend for HttpBackend {
     }
 }
 
-fn content_range(
-    headers: &header::HeaderMap,
-    offset: usize,
-    end: usize,
-) -> PmtResult<(usize, u64)> {
+fn content_range(headers: &header::HeaderMap, offset: u64, end: u64) -> PmtResult<(usize, u64)> {
     let invalid = || {
         PmtError::Reading(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -129,16 +125,13 @@ fn content_range(
     let (range, total) = value.split_once('/').ok_or_else(invalid)?;
     let total: u64 = total.parse().map_err(|_| invalid())?;
     let (first, last) = range.split_once('-').ok_or_else(invalid)?;
-    let first: usize = first.parse().map_err(|_| invalid())?;
-    let last: usize = last.parse().map_err(|_| invalid())?;
-    if first != offset
-        || last < first
-        || last as u64 != (end as u64).min(total.saturating_sub(1))
-        || total == 0
-    {
+    let first: u64 = first.parse().map_err(|_| invalid())?;
+    let last: u64 = last.parse().map_err(|_| invalid())?;
+    if first != offset || last < first || last != end.min(total.saturating_sub(1)) || total == 0 {
         return Err(invalid());
     }
-    Ok((last - first + 1, total))
+    let length = usize::try_from(last - first + 1).map_err(|_| invalid())?;
+    Ok((length, total))
 }
 
 #[derive(Clone)]

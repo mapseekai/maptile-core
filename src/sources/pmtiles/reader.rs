@@ -40,7 +40,7 @@ mod tests {
     use super::*;
     struct Stalled;
     impl AsyncBackend for Stalled {
-        async fn read(&self, _: usize, _: usize) -> pmtiles::PmtResult<pmtiles::BackendResponse> {
+        async fn read(&self, _: u64, _: usize) -> pmtiles::PmtResult<pmtiles::BackendResponse> {
             std::future::pending().await
         }
     }
@@ -67,14 +67,14 @@ impl Range {
         }
     }
 
-    fn checked(self, limit: usize) -> MaptileResult<(usize, usize)> {
+    fn checked(self, limit: usize) -> MaptileResult<(u64, usize)> {
         if self.length > limit as u64 {
             return Err(MaptileError::PayloadTooLarge { limit });
         }
-        let offset = usize::try_from(self.offset).map_err(|_| invalid_range())?;
-        let length = self.length as usize;
-        offset.checked_add(length).ok_or_else(invalid_range)?;
-        Ok((offset, length))
+        self.offset
+            .checked_add(self.length)
+            .ok_or_else(invalid_range)?;
+        Ok((self.offset, self.length as usize))
     }
 
     fn entry(self, offset: u64, length: u32) -> MaptileResult<Self> {
@@ -238,13 +238,14 @@ impl<B: AsyncBackend + Send + Sync> Reader<B> {
         }
         fields.advance(8);
         let (offset, length) = Range::read(&mut fields).checked(INITIAL_BYTES)?;
-        if offset < HEADER_BYTES || offset + length > initial.bytes.len().min(INITIAL_BYTES) {
+        let end = offset + length as u64;
+        if offset < HEADER_BYTES as u64 || end > initial.bytes.len().min(INITIAL_BYTES) as u64 {
             return Err(invalid_range());
         }
         let metadata = Range::read(&mut fields);
         let leaves = Range::read(&mut fields);
         let tiles = Range::read(&mut fields);
-        let root = initial.bytes.slice(offset..offset + length);
+        let root = initial.bytes.slice(offset as usize..end as usize);
         let encoding = pmt_compression_to_encoding(header.internal_compression())?;
         let root = run_blocking(move || {
             parse_directory(&decode_with_limit(&root, encoding, MAX_INDEX_BYTES)?)

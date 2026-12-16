@@ -29,14 +29,13 @@ enum ObjectIdentity {
 }
 
 impl AsyncBackend for CloudBackend {
-    async fn read(&self, offset: usize, length: usize) -> PmtResult<BackendResponse> {
-        let start = offset as u64;
-        let end = offset.checked_add(length).ok_or_else(|| {
+    async fn read(&self, start: u64, length: usize) -> PmtResult<BackendResponse> {
+        let end = start.checked_add(length as u64).ok_or_else(|| {
             PmtError::Reading(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "invalid PMTiles range",
             ))
-        })? as u64;
+        })?;
         if length == 0 {
             return Err(PmtError::Reading(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -117,9 +116,9 @@ impl AsyncBackend for CloudBackend {
         let mut bytes = BytesMut::new();
         while let Some(chunk) = body.try_next().await? {
             if chunk.len() > expected - bytes.len() {
-                return Err(PmtError::ResponseBodyTooLong(
-                    bytes.len().saturating_add(chunk.len()),
+                return Err(PmtError::UnexpectedNumberOfBytesReturned(
                     expected,
+                    bytes.len().saturating_add(chunk.len()),
                 ));
             }
             bytes.extend_from_slice(&chunk);

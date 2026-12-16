@@ -1,4 +1,4 @@
-//! Offscreen rendering with a reusable MapLibre runtime and device.
+//! Offscreen rendering with a reusable MapLibre context and device.
 
 #[cfg(feature = "render-bench")]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,8 +11,8 @@ use mln_rs::mln_engine::map::MapMode;
 use mln_rs::mln_style::geo::{LatLng, WrapMode};
 use mln_rs::mln_style::size::Size;
 use mln_rs::{
-    AttachOptions, BackendType, Completion, Device, DeviceOptions, Map, MapOptions, RenderSession,
-    RenderTarget, Runtime, RuntimeOptions,
+    BackendType, Context, ContextOptions, DemandMode, Device, DeviceOptions, Map, MapOptions,
+    MapTarget,
 };
 
 use crate::error::{MaptileError, MaptileResult};
@@ -81,24 +81,13 @@ impl ResourceProvider for SharedResourceProvider {
     }
 }
 
-pub(super) fn create_runtime(provider: Option<SharedResourceProvider>) -> MaptileResult<Runtime> {
-    create_runtime_with_wait(provider, &RenderWait::new(None))
-}
-
-fn create_runtime_with_wait(
-    provider: Option<SharedResourceProvider>,
-    wait: &RenderWait<'_>,
-) -> MaptileResult<Runtime> {
-    // Each runtime owns a separate in-memory resource cache.
-    let runtime = Runtime::new(&RuntimeOptions::default())
-        .map_err(|error| native_error("runtime creation", error))?;
+pub(super) fn create_context(provider: Option<SharedResourceProvider>) -> MaptileResult<Context> {
+    let context = mln_rs::context(&ContextOptions::default())
+        .map_err(|error| native_error("context creation", error))?;
     if let Some(provider) = provider {
-        wait.finish(
-            "resource provider setup",
-            runtime.set_resource_provider(provider),
-        )?;
+        context.set_resource_provider(provider);
     }
-    Ok(runtime)
+    Ok(context)
 }
 
 fn create_device() -> MaptileResult<Device> {
@@ -147,24 +136,8 @@ fn checked_extent(
     Ok((extent, Size { width, height }))
 }
 
-fn native_error(operation: &str, error: mln_rs::Error) -> MaptileError {
+fn native_error(operation: &str, error: impl std::fmt::Display) -> MaptileError {
     MaptileError::Render(format!("{operation} failed: {error}"))
-}
-
-fn finish_with_cleanup<T>(
-    result: MaptileResult<T>,
-    cleanup: MaptileResult<()>,
-) -> MaptileResult<T> {
-    if let (Err(primary), Err(secondary)) = (&result, &cleanup) {
-        tracing::warn!(%primary, %secondary, "MapLibre cleanup also failed");
-    }
-    result.and_then(|value| cleanup.map(|()| value))
-}
-
-fn release_map(map: &Map) -> MaptileResult<()> {
-    map.release()
-        .and_then(Completion::wait)
-        .map_err(|error| native_error("map release", error))
 }
 
 struct RenderWait<'a> {
@@ -180,90 +153,54 @@ impl<'a> RenderWait<'a> {
         }
     }
 
-    fn finish<T: Send + 'static>(
-        &self,
-        operation: &str,
-        submitted: Result<Completion<T>, mln_rs::Error>,
-    ) -> MaptileResult<T> {
-        let completion = submitted.map_err(|error| native_error(operation, error))?;
-        let (sender, receiver) = mpsc::channel();
-        completion.on_complete(move |result| {
-            let _ = sender.send(result);
-        });
-        loop {
-            if self.is_cancelled.is_some_and(|is_cancelled| is_cancelled()) {
-                return Err(MaptileError::Deadline);
-            }
-            let remaining = self.deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                tracing::debug!(operation, "native render deadline expired");
-                return Err(MaptileError::Deadline);
-            }
-            let timeout = if self.is_cancelled.is_some() {
-                remaining.min(CANCEL_CHECK_INTERVAL)
-            } else {
-                remaining
-            };
-            match receiver.recv_timeout(timeout) {
-                Ok(result) => return result.map_err(|error| native_error(operation, error)),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(MaptileError::Render(format!(
-                        "{operation} lost its completion"
-                    )));
-                }
-            }
+    fn remaining(&self) -> MaptileResult<Duration> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || self.is_cancelled.is_some_and(|is_cancelled| is_cancelled()) {
+            return Err(MaptileError::Deadline);
         }
+        Ok(if self.is_cancelled.is_some() {
+            remaining.min(CANCEL_CHECK_INTERVAL)
+        } else {
+            remaining
+        })
     }
 }
 
 struct RenderMap {
-    session: RenderSession,
     map: Map,
     extent: LogicalExtent,
     loaded_style: Option<blake3::Hash>,
+    reports: mpsc::Receiver<()>,
 }
 
 impl RenderMap {
-    fn new(
-        runtime: &Runtime,
-        device: &Device,
-        extent: LogicalExtent,
-        wait: &RenderWait<'_>,
-    ) -> MaptileResult<Self> {
-        let mut options = MapOptions::default();
-        options.map.map_mode = MapMode::Static;
-        options.map.size = extent.size;
-        options.map.pixel_ratio = extent.scale_factor as f32;
-        let (map, created) = runtime
-            .create_map(options)
+    fn new(context: &Context, device: &Device, extent: LogicalExtent) -> MaptileResult<Self> {
+        let mut map = context
+            .create_map(MapOptions {
+                map_mode: MapMode::Static,
+                size: extent.size,
+                pixel_ratio: extent.scale_factor as f32,
+                ..MapOptions::default()
+            })
             .map_err(|error| native_error("map creation", error))?;
-        let attach = wait.finish("map creation", Ok(created)).and_then(|_| {
-            map.attach(
-                RenderTarget::Offscreen {
-                    size: extent.size,
-                    device: Some(device.clone()),
-                },
-                AttachOptions::default(),
-            )
-            .map_err(|error| native_error("offscreen session creation", error))
-        });
-        let (session, attached) = match attach {
-            Ok(pair) => pair,
-            Err(error) => return finish_with_cleanup(Err(error), release_map(&map)),
-        };
-        let state = Self {
-            session,
+        map.set_target(MapTarget::Offscreen {
+            size: extent.size,
+            device: Some(device.clone()),
+        })
+        .map_err(|error| native_error("offscreen target attachment", error))?;
+
+        let (wake, reports) = mpsc::sync_channel(1);
+        map.set_reports_waker(Some(Arc::new(move || {
+            let _ = wake.try_send(());
+        })));
+        #[cfg(feature = "render-bench")]
+        RENDERER_CONSTRUCTIONS.fetch_add(1, Ordering::Relaxed);
+        Ok(Self {
             map,
             extent,
             loaded_style: None,
-        };
-        if let Err(error) = wait.finish("offscreen session attachment", Ok(attached)) {
-            return finish_with_cleanup(Err(error), state.close());
-        }
-        #[cfg(feature = "render-bench")]
-        RENDERER_CONSTRUCTIONS.fetch_add(1, Ordering::Relaxed);
-        Ok(state)
+            reports,
+        })
     }
 
     fn render(
@@ -273,62 +210,82 @@ impl RenderMap {
         physical_size: Size,
         wait: &RenderWait<'_>,
     ) -> MaptileResult<RgbaImage> {
+        wait.remaining()?;
         if self.extent != extent {
-            wait.finish("offscreen resize", self.session.resize(extent))?;
+            self.map
+                .resize(extent)
+                .map_err(|error| native_error("offscreen resize", error))?;
             self.extent = extent;
         }
 
         let style_hash = blake3::hash(request.style_json.as_bytes());
         if self.loaded_style != Some(style_hash) {
-            // The runtime associates style and still image completions with the originating map command.
-            wait.finish("style load", self.map.set_style_json(&request.style_json))?;
+            self.map
+                .set_style_json(&request.style_json)
+                .map_err(|error| native_error("style load", error))?;
             self.loaded_style = Some(style_hash);
             #[cfg(feature = "render-bench")]
             SUCCESSFUL_STYLE_LOADS.fetch_add(1, Ordering::Relaxed);
         }
 
         let camera = request.camera;
-        wait.finish(
-            "camera update",
-            self.map.update_camera(CameraUpdate {
-                mode: CameraUpdateMode::Jump,
-                camera: CameraOptions {
-                    center: Some(LatLng::saturating(
-                        camera.lat,
-                        camera.lon,
-                        WrapMode::Unwrapped,
-                    )),
-                    zoom: Some(camera.zoom),
-                    bearing: Some(camera.bearing),
-                    pitch: Some(camera.pitch),
-                    ..CameraOptions::default()
-                },
-                ..CameraUpdate::default()
-            }),
-        )?;
-        wait.finish("still render", self.map.request_still_image())?;
-        self.session
-            .drain_frame_results()
-            .map_err(|error| native_error("frame result drain", error))?;
-        let readback = wait.finish("texture readback", self.session.read_texture())?;
+        self.map.update_camera(&CameraUpdate {
+            mode: CameraUpdateMode::Jump,
+            camera: CameraOptions {
+                center: Some(LatLng::saturating(
+                    camera.lat,
+                    camera.lon,
+                    WrapMode::Unwrapped,
+                )),
+                zoom: Some(camera.zoom),
+                bearing: Some(camera.bearing),
+                pitch: Some(camera.pitch),
+                ..CameraOptions::default()
+            },
+            ..CameraUpdate::default()
+        });
+        self.map
+            .request_still_image()
+            .map_err(|error| native_error("still render", error))?;
 
+        let result = loop {
+            wait.remaining()?;
+            self.map.drain_events();
+            drop(self.map.drain_command_ends());
+            if let Some(result) = self.map.take_still_image() {
+                break result;
+            }
+            self.map
+                .render(DemandMode::IfChanged)
+                .map_err(|error| native_error("still render", error))?;
+            if let Some(result) = self.map.take_still_image() {
+                break result;
+            }
+            if self.map.pending_still_image().is_none() {
+                return Err(MaptileError::Render(
+                    "still render ended without a result".into(),
+                ));
+            }
+            if !self.map.has_reports() {
+                match self.reports.recv_timeout(wait.remaining()?) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(MaptileError::Render(
+                            "still render lost its wake signal".into(),
+                        ));
+                    }
+                }
+            }
+        };
+        result.map_err(|error| native_error("still render", error))?;
+
+        wait.remaining()?;
+        let readback = self
+            .map
+            .read_pixels()
+            .map_err(|error| native_error("texture readback", error))?;
+        wait.remaining()?;
         straight_rgba(readback.data, readback.size, physical_size)
-    }
-
-    fn close(self) -> MaptileResult<()> {
-        let session = self
-            .session
-            .release()
-            .and_then(Completion::wait)
-            .map_err(|error| native_error("session release", error));
-        finish_with_cleanup(session, release_map(&self.map))
-    }
-}
-
-impl Drop for RenderMap {
-    fn drop(&mut self) {
-        // Detach the session thread before mln-rs drops its last handle.
-        let _ = self.session.dispose();
     }
 }
 
@@ -360,9 +317,10 @@ fn straight_rgba(mut data: Vec<u8>, size: Size, expected: Size) -> MaptileResult
 }
 
 /// A synchronous MapLibre renderer with a reusable graphics device and map.
+/// Construct and use it on one thread. Use the renderer pool for concurrent work.
 pub struct MapLibreRenderer {
     map: Option<RenderMap>,
-    runtime: Runtime,
+    context: Context,
     device: Device,
     provider: Option<SharedResourceProvider>,
     initial_size: (u32, u32),
@@ -388,15 +346,11 @@ impl MapLibreRenderer {
         Self::build(width, height, pixel_ratio, None)
     }
 
-    /// Finish using this renderer and wait for its native map and session to release their resources.
-    ///
-    /// Call this on a blocking thread to observe completion and release failures.
-    ///
-    /// # Errors
-    ///
-    /// Returns a render error when the native session or map cannot be released.
+    /// Finish using this renderer and release its native map and target.
+    /// Call this on a blocking thread to allow native cleanup to finish.
     pub fn close(self) -> MaptileResult<()> {
-        self.map.map_or(Ok(()), RenderMap::close)
+        drop(self);
+        Ok(())
     }
 
     /// Build a renderer with a provider for this renderer's network resources.
@@ -431,19 +385,19 @@ impl MapLibreRenderer {
         provider: Option<SharedResourceProvider>,
     ) -> MaptileResult<Self> {
         checked_extent(width, height, pixel_ratio)?;
-        let runtime = create_runtime(provider.clone())?;
-        Self::with_runtime((width, height), pixel_ratio, runtime, provider)
+        let context = create_context(provider.clone())?;
+        Self::with_context((width, height), pixel_ratio, context, provider)
     }
 
-    pub(super) fn with_runtime(
+    pub(super) fn with_context(
         initial_size: (u32, u32),
         pixel_ratio: f32,
-        runtime: Runtime,
+        context: Context,
         provider: Option<SharedResourceProvider>,
     ) -> MaptileResult<Self> {
         Ok(Self {
             map: None,
-            runtime,
+            context,
             device: create_device()?,
             provider,
             initial_size,
@@ -460,24 +414,22 @@ impl MapLibreRenderer {
         let (extent, physical_size) = checked_extent(request.width, request.height, pixel_ratio)?;
         let wait = RenderWait::new(is_cancelled);
         if request.isolate_native_state {
-            let runtime = create_runtime_with_wait(self.provider.clone(), &wait)?;
-            let mut map = RenderMap::new(&runtime, &self.device, extent, &wait)?;
-            let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                map.render(request, extent, physical_size, &wait)
-            }));
-            let cleanup = map.close();
-            return finish_with_cleanup(
-                image.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                cleanup,
+            let context = create_context(self.provider.clone())?;
+            return RenderMap::new(&context, &self.device, extent)?.render(
+                request,
+                extent,
+                physical_size,
+                &wait,
             );
         }
 
         // mln-rs resizes the canvas but keeps previously loaded {ratio} tiles on the map.
-        if let Some(stale) = self
+        if self
             .map
-            .take_if(|map| map.extent.scale_factor != extent.scale_factor)
+            .as_ref()
+            .is_some_and(|map| map.extent.scale_factor != extent.scale_factor)
         {
-            stale.close()?;
+            self.map = None;
         }
         let map = match &mut self.map {
             Some(map) => map,
@@ -485,19 +437,12 @@ impl MapLibreRenderer {
                 let initial_extent =
                     checked_extent(self.initial_size.0, self.initial_size.1, pixel_ratio)
                         .map_or(extent, |(initial_extent, _)| initial_extent);
-                slot.insert(RenderMap::new(
-                    &self.runtime,
-                    &self.device,
-                    initial_extent,
-                    &wait,
-                )?)
+                slot.insert(RenderMap::new(&self.context, &self.device, initial_extent)?)
             }
         };
         let image = map.render(request, extent, physical_size, &wait);
-        if image.is_err()
-            && let Some(map) = self.map.take()
-        {
-            return finish_with_cleanup(image, map.close());
+        if image.is_err() {
+            self.map = None;
         }
         image
     }
@@ -573,32 +518,9 @@ mod tests {
             deadline: Instant::now(),
             is_cancelled: None,
         };
-        let error = wait
-            .finish("still render", Ok(Completion::ready(Ok(()))))
-            .unwrap_err();
+        let error = wait.remaining().unwrap_err();
         assert_eq!(error.kind(), crate::error::ErrorKind::Deadline);
         assert!(error.is_retryable());
-    }
-
-    #[test]
-    fn close_reports_session_failure_and_still_releases_the_map() {
-        let mut renderer = MapLibreRenderer::new(16, 16, 1.0).unwrap();
-        let request = RenderRequest::for_tile(
-            r#"{"version":8,"sources":{},"layers":[]}"#,
-            0,
-            0,
-            0,
-            1,
-            crate::render::RenderFormat::Png,
-        );
-        renderer.render_rgba(&request).unwrap();
-        let native = renderer.map.as_ref().unwrap();
-        let map = native.map.clone();
-        native.session.release().unwrap().wait().unwrap();
-
-        let error = renderer.close().unwrap_err();
-        assert!(error.to_string().contains("session release"), "{error}");
-        assert!(map.release().is_err(), "close should also release the map");
     }
 
     #[test]

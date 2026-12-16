@@ -157,7 +157,7 @@ async fn read_primary_roads(stack: &TileStack) -> MaptileResult<TileOutcome> {
 - `prefer`：TCP 先尝试 TLS，仅服务端明确不支持 TLS 时回退明文；证书校验失败不会降级。Unix socket 支持 `disable`/`prefer`（无 TLS）。
 - `require`：强制 TLS，校验可信证书链与主机名。
 
-TLS 显式使用 rustls `ring` provider，无需宿主安装全局 provider。根证书通过 `rustls-native-certs` 从系统信任库或启动前设置的 `SSL_CERT_FILE` / `SSL_CERT_DIR` 加载（私有 CA 可由此注入）。根证书在创建 `PostgresPool` 时加载一次并被所有克隆与取消连接复用；更新 CA 文件后须重建连接池。
+TLS 显式使用 rustls `aws-lc-rs` provider，无需宿主安装全局 provider。根证书通过 `rustls-native-certs` 从系统信任库或启动前设置的 `SSL_CERT_FILE` / `SSL_CERT_DIR` 加载（私有 CA 可由此注入）。根证书在创建 `PostgresPool` 时加载一次并被所有克隆与取消连接复用；更新 CA 文件后须重建连接池。
 
 ### 连接池配置
 
