@@ -1,13 +1,17 @@
 [package]
 name = "maptile-core"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.98.1"
 description = "Composable tile sources, dynamic GeoParquet tiling, caching, and map rendering"
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/mapseekai/maptile-core"
-publish = false
+publish = ["crates-io"]
+include = [
+    "/src/**", "/examples/**", "/benches/**", "/tests/**", "/testdata/**",
+    "/third_party/**", "/docs/*.md", "/README.md", "/LICENSE", "/Cargo.lock",
+]
 
 [dependencies]
 arc-swap = "1.9"
@@ -44,7 +48,7 @@ geo-types = { version = "0.7", optional = true }
 geozero = { version = "0.15", default-features = false, features = ["with-wkb", "with-mvt"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 flume = { version = "0.12", optional = true }
-mlt-core = { version = "=0.28.1", optional = true }
+mlt-core = { version = "=0.30.0", optional = true }
 ndarray = "0.17"
 moka = { version = "0.12", features = ["future"] }
 notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
@@ -63,7 +67,7 @@ serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tilejson = "0.4"
-tokio = { version = "1.53.1", features = ["full"] }
+tokio = { version = "1.55.0", features = ["full"] }
 tracing = "0.1"
 url = { version = "2", optional = true }
 uuid = { version = "1", features = ["v4"] }
@@ -74,13 +78,13 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
-mln-rs = { version = "=0.0.26", default-features = false, features = ["d3d12"], optional = true }
+mln-rs = { version = "=0.0.28", default-features = false, features = ["d3d12"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-mln-rs = { version = "=0.0.26", default-features = false, features = ["metal"], optional = true }
+mln-rs = { version = "=0.0.28", default-features = false, features = ["metal"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-mln-rs = { version = "=0.0.26", default-features = false, features = ["vulkan"], optional = true }
+mln-rs = { version = "=0.0.28", default-features = false, features = ["vulkan"], optional = true }
 
 [features]
 default = []
@@ -110,7 +114,7 @@ stac = ["agtiff", "dep:reqwest"]
 
 [dev-dependencies]
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 tower = {version = "0.5", features = ["util"]}
 arrow-array = "60"
 arrow-schema = "60"
@@ -122,7 +126,7 @@ futures = "0.3"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 tempfile = "3"
 tiff = { version = "0.11", default-features = false }
-tokio = { version = "1.53.1", features = ["full", "macros", "test-util"] }
+tokio = { version = "1.55.0", features = ["full", "macros", "test-util"] }
 
 # DuckDB release extensions require the release library, including in dev/test builds.
 [profile.dev.package.libduckdb-sys]

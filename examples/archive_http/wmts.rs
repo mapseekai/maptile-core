@@ -29,7 +29,7 @@ pub(super) fn build_capabilities(
     layers: &[WmtsLayer],
     tile_size: u32,
 ) -> String {
-    let mut writer = Writer::new_with_indent(Vec::with_capacity(4096), b' ', 2);
+    let mut writer = Writer::new_with_indent(Vec::with_capacity(4096), ' ', 2);
 
     // <?xml version="1.0" encoding="UTF-8"?>
     writer

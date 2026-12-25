@@ -2,6 +2,12 @@
 
 按目标应用实际启用的 features 准备原生环境并执行对应检查。依赖声明见 [Cargo.toml](../Cargo.toml)，自动化矩阵见 [CI 工作流](../.github/workflows/ci.yml)。
 
+## 发布到 crates.io
+
+更新 `Cargo.toml`、`Cargo.lock` 和变更记录后，先将提交推送到 `main`。确认该提交的 CI 通过后，再为它推送与包版本一致的 `vX.Y.Z` 标签。推送标签会触发[发布工作流](https://github.com/mapseekai/maptile-core/actions/workflows/publish.yml)。
+
+工作流检查标签版本和提交是否已进入 `main`，运行默认测试并预演打包。只有上传步骤使用仓库的 Actions Secret `CARGO_REGISTRY_TOKEN`。若上传中断，先检查 [crates.io 版本列表](https://crates.io/crates/maptile-core/versions)，确认版本尚未发布后再重跑工作流。
+
 ## 工具链与原生依赖
 
 仓库通过 [rust-toolchain.toml](../rust-toolchain.toml) 锁定 Rust 1.98.1（2024 edition），依赖版本由 [Cargo.lock](../Cargo.lock) 锁定。
@@ -68,7 +74,7 @@ DATABASE_URL="postgres://..." cargo test --locked --features postgres \
 
 ## 原生渲染构建
 
-`render` 使用 crates.io 上的 `mln-rs 0.0.26`。macOS 使用 Metal，Windows 使用 Direct3D 12，Linux 默认使用 Vulkan。Linux 也可以显式选择 EGL/OpenGL，在无显示器的环境中使用 Mesa 软件渲染。
+`render` 使用 crates.io 上的 `mln-rs 0.0.28`。macOS 使用 Metal，Windows 使用 Direct3D 12，Linux 默认使用 Vulkan。Linux 也可以显式选择 EGL/OpenGL，在无显示器的环境中使用 Mesa 软件渲染。
 
 渲染器的 SQLite 缓存与 `mbtiles://` 加载需要 `rusqlite 0.40`。与渲染器一起使用 MBTiles 工具时，库选择兼容的 `mbtiles 0.23.0`。`mbtiles 0.24` 需要 `rusqlite 0.42` 或更高版本。
 
@@ -88,7 +94,7 @@ EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
 maptile-core = { path = "../maptile-core", features = ["render", "duckdb"] }
 ```
 
-下游回调可从 `maptile_core::render` 导入 `Resource`、`Timestamp` 和 `ResourceCaching`。响应的新鲜度通过 `ResourceResponse.caching` 设置，其中包含 `expires` 和 `must_revalidate`。使用 `ResourceError::new(reason, message)` 构造错误。
+下游回调可从 `maptile_core::render` 导入 `Resource`、`Timestamp` 和 `ResourceCaching`。响应的新鲜度通过 `ResourceResponse.caching` 设置，其中包含 `expires` 和 `must_revalidate`。从 `mln-rs 0.0.26` 迁移时，将响应的 `data`、`no_content` 和 `error` 字段初始化分别改为 `ResourceResponse::ok(data)`、`ResourceResponse::no_content()` 和 `ResourceResponse::error(ResourceError::new(reason, message))`。请求中的旧缓存信息现在由 `Resource.prior` 提供。
 
 旧版 `render::maplibre_file_source` 在全局注册同步或 Tokio 回调。新版在创建 `RendererPool` 或 `MapLibreRenderer` 时通过 `with_resource_provider` 传入实例级 provider。回调接收一个 `maptile_core::render::ResourceRequest`，通过 `request.respond(response)` 交付结果。迁移异步读取时，先用 `on_cancel` 注册取消通知，再在应用的 Tokio runtime 上调度旧回调的读取逻辑。取消时丢弃读取 future，完成时提交响应。如果旧读取器自行启动了独立任务，取消时还应调用该任务的 `abort()`。[可编译的 Tokio 适配示例](../src/render/pool.rs) · [本地文件与归档的权限边界](rendering.md#从样式生成地图图片)
 

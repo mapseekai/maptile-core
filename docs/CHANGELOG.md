@@ -2,6 +2,11 @@
 
 记录各版本的主要变更与破坏性迁移说明。现行 API 与 feature 组合见 [README](../README.md)。
 
+## 0.7.0 — 2026-12-25
+
+- `render` 升至 `mln-rs 0.0.28`。自定义资源提供器需改用 `ResourceResponse::ok`、`no_content` 或 `error` 构造响应，通过 `Resource.prior` 读取旧缓存信息。见[迁移说明](development.md#原生渲染构建)。
+- MLT 转码升至 `mlt-core 0.30.0`，WMTS 示例升至 `quick-xml 0.43`。
+
 ## 0.6.0 — 2026-12-16
 
 ### 升级说明

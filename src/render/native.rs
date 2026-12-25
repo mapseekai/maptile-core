@@ -6,7 +6,10 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use image::RgbaImage;
-use mln_rs::mln_engine::camera::{CameraOptions, CameraUpdate, CameraUpdateMode, LogicalExtent};
+use mln_rs::mln_engine::camera::{
+    CameraLimits, CameraOptions, CameraSettingsOptions, CameraUpdate, CameraUpdateMode,
+    LogicalExtent,
+};
 use mln_rs::mln_engine::map::MapMode;
 use mln_rs::mln_style::geo::{LatLng, WrapMode};
 use mln_rs::mln_style::size::Size;
@@ -179,10 +182,18 @@ impl RenderMap {
             .create_map(MapOptions {
                 map_mode: MapMode::Static,
                 size: extent.size,
-                pixel_ratio: extent.scale_factor as f32,
+                scale_factor: extent.scale_factor,
                 ..MapOptions::default()
             })
             .map_err(|error| native_error("map creation", error))?;
+        // Static requests need the same bearing and pitch range at every zoom.
+        let limits = CameraLimits::fixed();
+        map.set_camera_settings(&CameraSettingsOptions {
+            bearing: Some(limits.bearing),
+            max_pitch: Some(limits.max_pitch),
+            ..CameraSettingsOptions::default()
+        })
+        .map_err(|error| native_error("camera settings", error))?;
         map.set_target(MapTarget::Offscreen {
             size: extent.size,
             device: Some(device.clone()),

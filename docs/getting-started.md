@@ -46,7 +46,7 @@ sample 0/0/0: 14 bytes (Mvt, Uncompressed)
 
 ```toml
 [dependencies]
-maptile-core = { git = "https://github.com/mapseekai/maptile-core.git", features = ["pmtiles"] }
+maptile-core = { version = "0.7", features = ["pmtiles"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

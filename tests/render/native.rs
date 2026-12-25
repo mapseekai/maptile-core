@@ -69,12 +69,7 @@ fn fixture_provider() -> impl ResourceProvider {
             assert!(url.contains("/raster/"));
             Arc::clone(&raster)
         };
-        request
-            .respond(ResourceResponse {
-                data: Some(tile),
-                ..ResourceResponse::default()
-            })
-            .unwrap();
+        request.respond(ResourceResponse::ok(tile)).unwrap();
     }
 }
 
@@ -474,12 +469,7 @@ async fn pool_fetches_raster_tiles_for_each_pixel_ratio() {
                     &normal
                 };
                 requests.send(url.clone()).unwrap();
-                request
-                    .respond(ResourceResponse {
-                        data: Some(tile.clone()),
-                        ..ResourceResponse::default()
-                    })
-                    .unwrap();
+                request.respond(ResourceResponse::ok(tile.clone())).unwrap();
             },
         )
         .unwrap();
@@ -609,19 +599,14 @@ async fn isolated_pool_jobs_use_fresh_resources_at_the_same_url() {
             let use_second = use_second.clone();
             let calls = calls.clone();
             move |request: ResourceRequest| {
-                assert!(request.resource().prior_data.is_none());
+                assert!(request.resource().prior.is_none());
                 calls.fetch_add(1, Ordering::Relaxed);
                 let data = if use_second.load(Ordering::Relaxed) {
                     &second_tile
                 } else {
                     &first_tile
                 };
-                request
-                    .respond(ResourceResponse {
-                        data: Some(data.clone()),
-                        ..ResourceResponse::default()
-                    })
-                    .unwrap();
+                request.respond(ResourceResponse::ok(data.clone())).unwrap();
             }
         },
     )
@@ -651,24 +636,16 @@ fn direct_providers_are_instance_scoped_and_return_errors() {
     let mut failure =
         MapLibreRenderer::with_resource_provider(64, 48, 1.0, |request: ResourceRequest| {
             request
-                .respond(ResourceResponse {
-                    error: Some(Box::new(ResourceError::new(
-                        ResourceErrorReason::Other,
-                        "managed fixture refused",
-                    ))),
-                    ..ResourceResponse::default()
-                })
+                .respond(ResourceResponse::error(ResourceError::new(
+                    ResourceErrorReason::Other,
+                    "managed fixture refused",
+                )))
                 .unwrap();
         })
         .unwrap();
     let mut success =
         MapLibreRenderer::with_resource_provider(64, 48, 1.0, move |request: ResourceRequest| {
-            request
-                .respond(ResourceResponse {
-                    data: Some(tile.clone()),
-                    ..ResourceResponse::default()
-                })
-                .unwrap();
+            request.respond(ResourceResponse::ok(tile.clone())).unwrap();
         })
         .unwrap();
 
@@ -931,12 +908,7 @@ async fn renders_provider_glyphs_and_retina_sprite_pixels() {
                 }
                 kind => panic!("unexpected symbol resource {kind:?}"),
             };
-            request
-                .respond(ResourceResponse {
-                    data: Some(data),
-                    ..ResourceResponse::default()
-                })
-                .unwrap();
+            request.respond(ResourceResponse::ok(data)).unwrap();
         },
     )
     .unwrap();

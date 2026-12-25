@@ -162,11 +162,7 @@ async fn renders_with_a_live_geoparquet_source() {
             let data = (request.resource().url == "https://fixture.invalid/2/2/1.pbf")
                 .then(|| Arc::clone(&mvt));
             request
-                .respond(ResourceResponse {
-                    no_content: data.is_none(),
-                    data,
-                    ..Default::default()
-                })
+                .respond(data.map_or_else(ResourceResponse::no_content, ResourceResponse::ok))
                 .unwrap();
         },
     )

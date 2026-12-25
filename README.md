@@ -41,11 +41,11 @@ sample 0/0/0: 14 bytes (Mvt, Uncompressed)
 
 ### 在项目中使用
 
-在 `Cargo.toml` 中添加依赖（生产环境建议以 `rev` 固定提交）：
+在 `Cargo.toml` 中添加依赖：
 
 ```toml
 [dependencies]
-maptile-core = { git = "https://github.com/mapseekai/maptile-core.git", features = ["pmtiles"] }
+maptile-core = { version = "0.7", features = ["pmtiles"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
