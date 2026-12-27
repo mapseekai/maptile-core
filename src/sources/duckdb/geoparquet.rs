@@ -390,7 +390,7 @@ impl TileSource for GeoParquetSource {
             return Err(MaptileError::TileNotFound(xyz.z, xyz.x, xyz.y));
         }
         Ok(TileResponse {
-            data: self.geometry.read_tile(xyz, None, query).await?,
+            data: self.geometry.read_tile(xyz, query).await?,
             info: self.info,
             last_modified: None,
         })
@@ -400,7 +400,6 @@ impl TileSource for GeoParquetSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::tile_math::tile_envelope_4326;
 
     #[test]
     fn shutdown_waits_for_a_cancelled_remote_metadata_open() {
@@ -513,15 +512,6 @@ mod tests {
             GeoParquetSource::open(cfg),
             Err(MaptileError::Config(_))
         ));
-    }
-
-    #[test]
-    fn tile_envelope_4326_z0_covers_world() {
-        let (w, s, e, n) = tile_envelope_4326(0, 0, 0);
-        assert!((w - (-180.0)).abs() < 1e-9);
-        assert!((e - 180.0).abs() < 1e-9);
-        assert!(n > 80.0 && n < 90.0);
-        assert!(s > -90.0 && s < -80.0);
     }
 
     /// Build a minimal little-endian WKB Point at `(lon, lat)`.

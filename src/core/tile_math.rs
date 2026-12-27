@@ -180,23 +180,6 @@ pub fn wgs84_to_webmercator(lon: f64, lat: f64) -> (f64, f64) {
     (x, y)
 }
 
-/// `(west, south, east, north)` WGS84 bbox of a slippy tile.
-#[cfg(test)]
-pub(crate) fn tile_envelope_4326(z: u8, x: u32, y: u32) -> (f64, f64, f64, f64) {
-    let n = 2_f64.powi(z as i32);
-    let west = (x as f64) / n * 360.0 - 180.0;
-    let east = ((x as f64) + 1.0) / n * 360.0 - 180.0;
-    let north = ((1.0 - 2.0 * (y as f64) / n) * std::f64::consts::PI)
-        .sinh()
-        .atan()
-        .to_degrees();
-    let south = ((1.0 - 2.0 * ((y as f64) + 1.0) / n) * std::f64::consts::PI)
-        .sinh()
-        .atan()
-        .to_degrees();
-    (west, south, east, north)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,25 +251,6 @@ mod tests {
     #[should_panic(expected = "zoom must be less than 32")]
     fn bbox_to_xyz_rejects_zoom_255() {
         let _ = bbox_to_xyz(-1.0, -1.0, 1.0, 1.0, 255);
-    }
-
-    #[test]
-    fn envelopes_preserve_world_edges_and_adjacent_boundaries() {
-        for z in [0, 1, 18, MAX_ZOOM] {
-            let last = tiles_per_axis(z).unwrap() - 1;
-            let northwest = tile_envelope_4326(z, 0, 0);
-            let southeast = tile_envelope_4326(z, last, last);
-            assert_eq!(northwest.0, -180.0);
-            assert_eq!(southeast.2, 180.0);
-            assert!((northwest.3 - 85.051_128_779_806_6).abs() < 1e-12);
-            assert!((southeast.1 + 85.051_128_779_806_6).abs() < 1e-12);
-            assert!(northwest.0 < northwest.2 && northwest.1 < northwest.3);
-            assert!(southeast.0 < southeast.2 && southeast.1 < southeast.3);
-            if z > 0 {
-                assert_eq!(northwest.2, tile_envelope_4326(z, 1, 0).0);
-                assert_eq!(northwest.1, tile_envelope_4326(z, 0, 1).3);
-            }
-        }
     }
 
     #[test]

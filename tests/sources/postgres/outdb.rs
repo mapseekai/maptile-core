@@ -12,7 +12,62 @@ use maptile_core::{
         },
     },
 };
-use std::sync::Arc;
+use std::{error::Error, sync::Arc};
+
+#[tokio::test]
+async fn outdb_preserves_sqlstate_without_displaying_database_details() {
+    let Some(dsn) = common::postgres::pg_dsn() else {
+        return;
+    };
+    let guard = common::postgres::SchemaGuard::create(&dsn).await;
+    let pool = Arc::new(
+        PostgresPool::connect(&dsn, PoolSettings::default())
+            .await
+            .unwrap(),
+    );
+    let schema = pg_escape::quote_identifier(&guard.name);
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "CREATE FUNCTION {schema}.fail_outdb(integer,integer,integer,geometry,jsonb)
+         RETURNS TABLE(filepath text) LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'private outdb detail' USING ERRCODE = '22023'; END;
+         $$"
+        ))
+        .await
+        .unwrap();
+    let config = serde_json::from_value(serde_json::json!({
+        "id": "fail_outdb", "schema": guard.name
+    }))
+    .unwrap();
+    let source = PostgresOutDbRasterSource::new(pool, &config).await.unwrap();
+    let style = EffectiveStyle::from_raster_style(
+        raster_style::Style::from_value(serde_json::json!({
+            "version": "3.0", "renderer": {"type": "gray", "bidx": [1]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = source
+        .get_tile_with_params(0, 0, 0, None, &style)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), maptile_core::error::ErrorKind::Backend);
+    let cause = std::iter::successors(error.source(), |&e| e.source())
+        .find_map(|e| e.downcast_ref::<tokio_postgres::Error>())
+        .expect("the database error must remain in the source chain");
+    assert_eq!(cause.code().unwrap().code(), "22023");
+    assert_eq!(
+        cause.as_db_error().unwrap().message(),
+        "private outdb detail"
+    );
+    assert!(error.to_string().contains("execute"));
+    for rendered in [error.to_string(), format!("{error:?}")] {
+        assert!(!rendered.contains("private outdb detail"));
+        assert!(!rendered.contains(&guard.name));
+    }
+}
 
 #[tokio::test]
 async fn quoted_schema_and_function_render_real_raster() {

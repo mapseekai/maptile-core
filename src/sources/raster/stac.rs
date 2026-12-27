@@ -517,12 +517,26 @@ mod tests {
     }
 
     #[test]
-    fn tile_z0_covers_world() {
-        let b = tile_to_wgs84_bbox(0, 0, 0);
-        assert!((b[0] - (-180.0)).abs() < 1e-6);
-        assert!((b[2] - 180.0).abs() < 1e-6);
-        assert!(b[3] > 80.0 && b[3] < 90.0); // ~85.05
-        assert!(b[1] > -90.0 && b[1] < -80.0);
+    fn search_bounds_preserve_world_edges_and_adjacent_boundaries() {
+        for z in [0, 1, 18, MAX_ZOOM] {
+            let last = (1_u32 << z) - 1;
+            let northwest = tile_to_wgs84_bbox(z, 0, 0);
+            let southeast = tile_to_wgs84_bbox(z, last, last);
+            assert_eq!(northwest[0], -180.0);
+            assert_eq!(southeast[2], 180.0);
+            assert!((northwest[3] - 85.051_128_779_806_6).abs() < 1e-12);
+            assert!((southeast[1] + 85.051_128_779_806_6).abs() < 1e-12);
+            for [west, south, east, north] in [northwest, southeast] {
+                assert!(west < east && south < north);
+            }
+            if z > 0 {
+                assert_eq!(northwest[2], tile_to_wgs84_bbox(z, 1, 0)[0]);
+                assert_eq!(northwest[1], tile_to_wgs84_bbox(z, 0, 1)[3]);
+            }
+        }
+        let [west, south, east, north] = tile_to_wgs84_bbox(2, 2, 1);
+        assert_eq!([west, south, east], [0.0, 0.0, 90.0]);
+        assert!((north - 66.513_260_443_111_86).abs() < 1e-12);
     }
 
     #[test]

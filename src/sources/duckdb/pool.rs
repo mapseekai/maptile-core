@@ -78,7 +78,6 @@ struct Request {
     permit: Option<OwnedSemaphorePermit>,
     file_lease: Option<FileLease>,
     snapshot_file: Option<Arc<tempfile::TempPath>>,
-    extra_lease: Option<FileLease>,
     secret: Option<Arc<DuckDbSecret>>,
     _catalog_lease: Option<Arc<crate::control::SourceReadLease>>,
     _build_lease: Option<Arc<crate::control::CatalogBuildLease>>,
@@ -104,7 +103,6 @@ impl Drop for Request {
         drop(FinishQuery(&self.control));
         drop(self.file_lease.take());
         drop(self.snapshot_file.take());
-        drop(self.extra_lease.take());
         drop(self.permit.take());
         if let Ok(mut state) = self.admission.state.lock() {
             state.active.remove(&self.id);
@@ -324,12 +322,7 @@ impl QueryPool {
         }
     }
 
-    pub async fn run<T, F>(
-        &self,
-        deadline: Instant,
-        file_lease: Option<FileLease>,
-        execute: F,
-    ) -> MaptileResult<T>
+    pub async fn run<T, F>(&self, deadline: Instant, execute: F) -> MaptileResult<T>
     where
         T: Send + 'static,
         F: FnOnce(&Connection) -> MaptileResult<T> + Send + 'static,
@@ -351,7 +344,6 @@ impl QueryPool {
                 permit: None,
                 file_lease: state.file_lease.clone(),
                 snapshot_file: state.snapshot_file.clone(),
-                extra_lease: file_lease,
                 secret: None,
                 _catalog_lease: crate::transport::SOURCE_READ_LEASE
                     .try_with(Arc::clone)
@@ -564,7 +556,7 @@ mod tests {
             let parent = tracing::info_span!("duckdb.request");
             let worker = parent.in_scope(|| tracing::info_span!("duckdb.read"));
             let read = pool
-                .run(Instant::now() + timeout, None, move |_| {
+                .run(Instant::now() + timeout, move |_| {
                     started.send(()).unwrap();
                     release.recv_timeout(timeout).unwrap();
                     Ok(())
@@ -600,7 +592,7 @@ mod tests {
         let running = tokio::spawn({
             let pool = pool.clone();
             async move {
-                pool.run(deadline, None, move |conn| {
+                pool.run(deadline, move |conn| {
                     conn.execute_batch("CREATE TEMP TABLE sentinel AS SELECT 1 AS value")
                         .map_err(MaptileError::backend)?;
                     entered.send(()).unwrap();
@@ -617,7 +609,7 @@ mod tests {
         let status = pool.status();
         assert_eq!((status.active_requests, status.connections), (1, 1));
         resume.send(()).unwrap();
-        pool.run(deadline, None, |conn| {
+        pool.run(deadline, |conn| {
             let count = conn
                 .query_row(
                     "SELECT count(*) FROM duckdb_tables() WHERE table_name='sentinel'",
@@ -657,7 +649,7 @@ mod tests {
                 let request = tokio::spawn({
                     let pool = pool.clone();
                     async move {
-                        pool.run(Instant::now() + Duration::from_secs(10), None, |_| {
+                        pool.run(Instant::now() + Duration::from_secs(10), |_| {
                             panic!("closed query must never execute")
                         })
                         .await as MaptileResult<()>

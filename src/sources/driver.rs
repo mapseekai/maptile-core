@@ -54,6 +54,16 @@ pub trait TileSource: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Read one tile at `xyz`, applying the optional query.
+    ///
+    /// A successful response is a present tile, even for a zero-byte MVT.
+    ///
+    /// # Errors
+    /// Return [`MaptileError::TileNotFound`](crate::error::MaptileError::TileNotFound)
+    /// for a missing tile. Only this error becomes `None` in the driver and
+    /// default [`Self::read_tile_batch_slots`] adapters. The default
+    /// [`Self::read_tile_batch`] uses an empty response at that position.
+    /// Other errors propagate to the caller.
     async fn get_tile(
         &self,
         xyz: TileCoord,

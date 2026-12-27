@@ -54,12 +54,12 @@ async fn flatgeobuf_scan_keeps_a_projected_chord_and_empty_tiles() {
             .is_none(),
         "{scan}"
     );
-    let tile = source.read_tile(chord_tile, None, None).await.unwrap();
+    let tile = source.read_tile(chord_tile, None).await.unwrap();
     let tile = mvt::decode(&tile).unwrap();
     assert_eq!(tile.layers[0].features.len(), 1);
     assert_eq!(tile.layers[0].features[0].id, Some(6));
     let empty = source
-        .read_tile(TileCoord { z: 4, x: 0, y: 0 }, None, None)
+        .read_tile(TileCoord { z: 4, x: 0, y: 0 }, None)
         .await
         .unwrap();
     assert!(
@@ -219,6 +219,52 @@ async fn mercator_source_matches_wgs84_and_unknown_crs_requires_override() {
 }
 
 #[tokio::test]
+async fn tile_envelopes_preserve_world_edges_and_shared_corners() {
+    let fixture = fixture_points(
+        &[(-180.0, 85.051_128_78), (180.0, -85.051_128_78), (0.0, 0.0)],
+        true,
+    );
+    let source = GeoParquetSource::open(fixture.config()).unwrap();
+    let world = source
+        .get_tile(TileCoord { z: 0, x: 0, y: 0 }, None)
+        .await
+        .unwrap();
+    let world = mvt::decode(&world.data).unwrap();
+    let positions = world.layers[0]
+        .features
+        .iter()
+        .map(|feature| (feature.id.unwrap(), coordinates(&feature.geometry)))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(positions[&1], [(0, 0)]);
+    assert_eq!(positions[&2], [(4096, 4096)]);
+    assert_eq!(positions[&3], [(2048, 2048)]);
+
+    // The equator and prime meridian meet at one corner of all four tiles.
+    for z in [2, 18] {
+        let mid = 1 << (z - 1);
+        for (x, px) in [(mid - 1, 4096), (mid, 0)] {
+            for (y, py) in [(mid - 1, 4096), (mid, 0)] {
+                let data = source
+                    .get_tile(TileCoord { z, x, y }, None)
+                    .await
+                    .unwrap()
+                    .data;
+                let tile = mvt::decode(&data).unwrap();
+                let features = &tile.layers[0].features;
+                assert_eq!(features.len(), 1);
+                assert_eq!(features[0].id, Some(3));
+                assert_eq!(
+                    coordinates(&features[0].geometry),
+                    [(px, py)],
+                    "{z}/{x}/{y}"
+                );
+            }
+        }
+    }
+    source.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn buffer_edge_world_edge_and_crossing_shapes_are_not_pruned() {
     let fixture = fixture(
         vec![
@@ -371,8 +417,8 @@ async fn pruning_reaches_parquet_statistics_and_does_not_change_tiles() {
     let with = GeometrySource::open(&cfg).unwrap();
     cfg.trust_covering = false;
     let without = GeometrySource::open(&cfg).unwrap();
-    let tile = with.read_tile(TILE, None, None).await.unwrap();
-    assert_eq!(tile, without.read_tile(TILE, None, None).await.unwrap());
+    let tile = with.read_tile(TILE, None).await.unwrap();
+    assert_eq!(tile, without.read_tile(TILE, None).await.unwrap());
     let decoded = mvt::decode(&tile).unwrap();
     assert_eq!(decoded.layers[0].features.len(), 1);
     assert_eq!(decoded.layers[0].features[0].id, Some(1));
@@ -581,12 +627,12 @@ async fn timeouts_and_cancellation_keep_pool_bounded_and_reusable() {
     let mut cfg = f.config();
     cfg.query_options.pool_size = 1;
     let mut source = GeometrySource::open(&cfg).unwrap();
-    assert!(!source.read_tile(TILE, None, None).await.unwrap().is_empty());
+    assert!(!source.read_tile(TILE, None).await.unwrap().is_empty());
     source.options.timeout_ms = 50;
     let normal = source.query.sql.clone();
     source.query.sql="SELECT NULL::BLOB, sum(i)::BIGINT FROM range(1000000000) t(i) WHERE i % ($z::INTEGER + 2) = $x::INTEGER AND i > $y::INTEGER".into();
     let source = Arc::new(source);
-    assert!(source.read_tile(TILE, None, None).await.is_err());
+    assert!(source.read_tile(TILE, None).await.is_err());
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if source.pool.slots.available_permits() == 1 {
@@ -598,7 +644,7 @@ async fn timeouts_and_cancellation_keep_pool_bounded_and_reusable() {
     .await
     .unwrap();
     let cloned = source.clone();
-    let task = tokio::spawn(async move { cloned.read_tile(TILE, None, None).await });
+    let task = tokio::spawn(async move { cloned.read_tile(TILE, None).await });
     tokio::time::sleep(Duration::from_millis(10)).await;
     task.abort();
     let _ = task.await;
@@ -616,11 +662,11 @@ async fn timeouts_and_cancellation_keep_pool_bounded_and_reusable() {
     source.query.sql = normal;
     source.options.timeout_ms = 10_000;
     for _ in 0..5 {
-        assert!(!source.read_tile(TILE, None, None).await.unwrap().is_empty());
+        assert!(!source.read_tile(TILE, None).await.unwrap().is_empty());
     }
     let permit = source.pool.slots.clone().acquire_owned().await.unwrap();
     source.options.timeout_ms = 20;
-    let error = source.read_tile(TILE, None, None).await.unwrap_err();
+    let error = source.read_tile(TILE, None).await.unwrap_err();
     assert!(matches!(error, MaptileError::Deadline), "{error:?}");
     assert!(error.is_retryable());
     assert_eq!(source.pool.slots.available_permits(), 0);
@@ -679,7 +725,7 @@ fn query_connections_cannot_read_another_file() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn cancelled_query_retains_then_releases_its_file_lease() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Lease(Arc<AtomicUsize>);
@@ -689,29 +735,42 @@ async fn cancelled_query_retains_then_releases_its_file_lease() {
         }
     }
     let fixture = fixture_points(&[(10.0, 60.0)], true);
-    let mut source = GeometrySource::open(&fixture.config()).unwrap();
-    source.query.sql = "SELECT NULL::BLOB, sum(i)::BIGINT FROM range(1000000000) t(i) WHERE i % ($z::INTEGER + 2) = $x::INTEGER AND i > $y::INTEGER".into();
-    let slots = source.pool.slots.clone();
+    let source = Arc::new(GeometrySource::open(&fixture.config()).unwrap());
+    let slots = source.pool.slots.available_permits();
     let dropped = Arc::new(AtomicUsize::new(0));
-    let lease = Arc::new(Lease(dropped.clone()));
-    let task = tokio::spawn(async move { source.read_tile(TILE, Some(lease), None).await });
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while slots.available_permits() == 2 {
-            tokio::task::yield_now().await;
+    source.with_file_lease(Arc::new(Lease(dropped.clone())));
+    let timeout = Duration::from_secs(10);
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let (resume, release) = std::sync::mpsc::channel();
+    let task = tokio::spawn({
+        let source = source.clone();
+        async move {
+            source
+                .pool
+                .run(tokio::time::Instant::now() + timeout, move |_| {
+                    entered.send(()).unwrap();
+                    release.recv_timeout(timeout).unwrap();
+                    Ok(())
+                })
+                .await
         }
-    })
-    .await
-    .unwrap();
+    });
+    tokio::time::timeout(timeout, ready).await.unwrap().unwrap();
+    // Only the active request can retain the original lease after replacement.
+    source.with_file_lease(Arc::new(()));
     task.abort();
-    let _ = task.await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while dropped.load(Ordering::SeqCst) == 0 || slots.available_permits() != 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let mut closing = Box::pin(source.close());
+    assert!(futures_util::poll!(&mut closing).is_pending());
+    assert_eq!(dropped.load(Ordering::SeqCst), 0);
+    assert_eq!(source.pool.slots.available_permits(), slots - 1);
+    resume.send(()).unwrap();
+    tokio::time::timeout(timeout, closing)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(source.pool.slots.available_permits(), slots);
 }
 
 #[tokio::test]
@@ -779,7 +838,7 @@ async fn http_range_open_tile_and_close_do_not_materialize_the_object() {
     );
     source
         .pool
-        .run(deadline, None, |conn| {
+        .run(deadline, |conn| {
             assert!(
                 conn.query_row(
                     "SELECT current_setting('http_timeout') = 10
@@ -809,7 +868,7 @@ async fn http_range_open_tile_and_close_do_not_materialize_the_object() {
         "opening transferred {opening} of {} bytes",
         http.stats.bytes.len()
     );
-    let data = source.read_tile(TILE, None, None).await.unwrap();
+    let data = source.read_tile(TILE, None).await.unwrap();
     let tile = mvt::decode(&data).unwrap();
     assert_eq!(tile.layers[0].features.len(), 1);
     assert_eq!(tile.layers[0].features[0].id, Some(1));
@@ -837,7 +896,7 @@ async fn http_range_open_tile_and_close_do_not_materialize_the_object() {
     source.close().await.unwrap();
     source.close().await.unwrap();
     assert!(source.pool_status().connections == 0);
-    assert!(source.read_tile(TILE, None, None).await.is_err());
+    assert!(source.read_tile(TILE, None).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1074,7 +1133,7 @@ async fn close_interrupts_active_queries_and_rejects_waiters() {
     source.query.sql = "SELECT NULL::BLOB, sum(i)::BIGINT FROM range(1000000000) t(i) WHERE i % ($z::INTEGER + 2) = $x::INTEGER AND i > $y::INTEGER".into();
     let source = Arc::new(source);
     let query_source = source.clone();
-    let query = tokio::spawn(async move { query_source.read_tile(TILE, None, None).await });
+    let query = tokio::spawn(async move { query_source.read_tile(TILE, None).await });
     tokio::time::timeout(Duration::from_secs(2), async {
         while source.pool_status().active_requests == 0 {
             tokio::task::yield_now().await;
@@ -1089,7 +1148,7 @@ async fn close_interrupts_active_queries_and_rejects_waiters() {
     assert!(query.await.unwrap().is_err());
     assert!(source.pool_status().connections == 0);
     assert_eq!(source.pool_status().active_requests, 0);
-    assert!(source.read_tile(TILE, None, None).await.is_err());
+    assert!(source.read_tile(TILE, None).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -272,8 +272,7 @@ pub async fn import_to_geoparquet(
     std::fs::hard_link(
         staged.dir.path().join("result.parquet"),
         &staged.result.path,
-    )
-    .map_err(MaptileError::backend)?;
+    )?;
     Ok(staged.result)
 }
 
@@ -299,11 +298,7 @@ fn import_staged(
     check_cancelled(control)?;
     let input = single_file_path(input)?;
     let stamp = FileStamp::read(&input)?;
-    if std::fs::metadata(&input)
-        .map_err(MaptileError::backend)?
-        .len()
-        > options.max_bytes
-    {
+    if std::fs::metadata(&input)?.len() > options.max_bytes {
         return Err(config("input exceeds max_bytes"));
     }
     validate_single_file_path(output)?;
@@ -314,12 +309,13 @@ fn import_staged(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
-        .canonicalize()
-        .map_err(MaptileError::backend)?;
+        .canonicalize()?;
     let parent = normalized_local_path(parent)?;
     let output = parent.join(filename);
-    if std::fs::symlink_metadata(&output).is_ok() {
-        return Err(config("destination already exists"));
+    match std::fs::symlink_metadata(&output) {
+        Ok(_) => return Err(config("destination already exists")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
     let mut builder = tempfile::Builder::new();
     builder.prefix(".maptile-import-");
@@ -328,10 +324,10 @@ fn import_staged(
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.tempdir_in(parent).map_err(MaptileError::backend)?;
+    let dir = builder.tempdir_in(parent)?;
     let source = dir.path().join("input.fgb");
     copy_bounded(
-        &mut File::open(&input).map_err(MaptileError::backend)?,
+        &mut File::open(&input)?,
         &source,
         options.max_bytes,
         control,
@@ -408,15 +404,11 @@ fn import_staged(
         literal(path_text(&result_path)?), literal(&geo.to_string())
     )).map_err(MaptileError::backend)?;
     check_cancelled(control)?;
-    let result = File::options()
-        .read(true)
-        .write(true)
-        .open(&result_path)
-        .map_err(MaptileError::backend)?;
-    if result.metadata().map_err(MaptileError::backend)?.len() > options.max_bytes {
+    let result = File::options().read(true).write(true).open(&result_path)?;
+    if result.metadata()?.len() > options.max_bytes {
         return Err(config("output exceeds max_bytes"));
     }
-    result.sync_all().map_err(MaptileError::backend)?;
+    result.sync_all()?;
     Ok(StagedImport {
         dir,
         result: ImportedGeoParquet {
@@ -432,16 +424,12 @@ fn copy_bounded(
     limit: u64,
     control: &QueryControl,
 ) -> MaptileResult<u64> {
-    let mut writer = File::options()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .map_err(MaptileError::backend)?;
+    let mut writer = File::options().write(true).create_new(true).open(output)?;
     let mut written = 0u64;
     let mut buffer = [0u8; 64 * 1024];
     loop {
         check_cancelled(control)?;
-        let count = reader.read(&mut buffer).map_err(MaptileError::backend)?;
+        let count = reader.read(&mut buffer)?;
         if count == 0 {
             break;
         }
@@ -449,9 +437,7 @@ fn copy_bounded(
             .checked_add(count as u64)
             .filter(|n| *n <= limit)
             .ok_or_else(|| config("extraction exceeds max_bytes"))?;
-        writer
-            .write_all(&buffer[..count])
-            .map_err(MaptileError::backend)?;
+        writer.write_all(&buffer[..count])?;
     }
     Ok(written)
 }
@@ -858,11 +844,76 @@ mod tests {
         );
         let output = dir.path().join("output.parquet");
         std::fs::write(&output, b"existing").unwrap();
-        assert!(
-            import_to_geoparquet(input, &output, VectorImportOptions::default())
-                .await
-                .is_err()
-        );
+        assert!(matches!(
+            import_to_geoparquet(&input, &output, VectorImportOptions::default()).await,
+            Err(MaptileError::Config(_))
+        ));
         assert_eq!(std::fs::read(&output).unwrap(), b"existing");
+
+        let missing = dir.path().join("missing/output.parquet");
+        assert!(matches!(
+            import_to_geoparquet(&input, missing, VectorImportOptions::default()).await,
+            Err(MaptileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
+        ));
+    }
+
+    #[tokio::test]
+    async fn import_distinguishes_missing_input_from_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.parquet");
+        let missing = dir.path().join("missing.fgb");
+        assert!(matches!(
+            import_to_geoparquet(missing, &output, VectorImportOptions::default()).await,
+            Err(MaptileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
+        ));
+        assert!(matches!(
+            import_to_geoparquet(dir.path(), &output, VectorImportOptions::default()).await,
+            Err(MaptileError::Config(_))
+        ));
+        assert!(!output.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn import_checks_the_destination_before_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.fgb");
+        // Invalid input makes a late failure distinguishable from the destination check.
+        std::fs::write(&input, b"not a vector file").unwrap();
+        let link = dir.path().join("output.parquet");
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        assert!(matches!(
+            import_to_geoparquet(&input, &link, VectorImportOptions::default()).await,
+            Err(MaptileError::Config(message)) if message == "local vector: destination already exists"
+        ));
+        assert_eq!(std::fs::read_link(link).unwrap(), Path::new("missing"));
+
+        let invalid = dir.path().join("x".repeat(4097));
+        let expected = std::fs::symlink_metadata(&invalid).unwrap_err();
+        assert!(matches!(
+            import_to_geoparquet(&input, invalid, VectorImportOptions::default()).await,
+            Err(MaptileError::Io(e)) if e.raw_os_error() == expected.raw_os_error()
+        ));
+    }
+
+    #[test]
+    fn import_read_timeout_is_retryable() {
+        struct Timeout;
+        impl Read for Timeout {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::TimedOut.into())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let error = copy_bounded(
+            &mut Timeout,
+            &dir.path().join("input.fgb"),
+            1024,
+            &QueryControl::pending(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), crate::error::ErrorKind::Deadline);
+        assert!(error.is_retryable());
+        assert!(matches!(error, MaptileError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut));
     }
 }

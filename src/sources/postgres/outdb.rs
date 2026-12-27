@@ -33,8 +33,27 @@ const MAX_OUTDB_PATH_BYTES: usize = 16 * 1024;
 #[cfg(test)]
 const WEB_MERCATOR_EXTENT: f64 = 20_037_508.342_789_244;
 
-fn backend_err(msg: impl Into<String>) -> MaptileError {
-    MaptileError::BackendMsg(msg.into())
+#[derive(thiserror::Error)]
+#[error("OutDB failed to {operation}")]
+struct OutDbError<E> {
+    operation: &'static str,
+    #[source]
+    source: E,
+}
+
+// Keep driver details available through source() without logging them by default.
+impl<E> std::fmt::Debug for OutDbError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutDbError")
+            .field("operation", &self.operation)
+            .finish_non_exhaustive()
+    }
+}
+
+fn backend_err<E: std::error::Error + Send + Sync + 'static>(
+    operation: &'static str,
+) -> impl FnOnce(E) -> MaptileError {
+    move |source| MaptileError::backend(OutDbError { operation, source })
 }
 
 #[derive(Clone)]
@@ -151,7 +170,7 @@ impl PostgresOutDbRasterSource {
 
         conn.query_opt(query, &[&schema, &function])
             .await
-            .map_err(|e| backend_err(format!("Failed to query function info: {}", e)))?
+            .map_err(backend_err("query function metadata"))?
             .ok_or_else(|| {
                 MaptileError::Config(format!("Function {}.{} not found", schema, function))
             })?;
@@ -201,23 +220,13 @@ impl PostgresOutDbRasterSource {
             let prep_query = conn
                 .prepare_typed_cached(&self.sql_query, &param_types)
                 .await
-                .map_err(|e| {
-                    backend_err(format!(
-                        "Failed to prepare query for {}.{}: {}",
-                        self.schema, self.function, e
-                    ))
-                })?;
+                .map_err(backend_err("prepare tile query"))?;
             conn.query(
                 &prep_query,
                 &[&(z as i32), &(x as i32), &(y as i32), &bbox_wkt, &params],
             )
             .await
-            .map_err(|e| {
-                backend_err(format!(
-                    "Failed to execute query for {}.{} at z={}, x={}, y={}: {}",
-                    self.schema, self.function, z, x, y, e
-                ))
-            })
+            .map_err(backend_err("execute tile query"))
         }
         .instrument(tracing::debug_span!(
             "postgres.query",
@@ -309,7 +318,7 @@ impl PostgresOutDbRasterSource {
                 }
 
                 let img = image::load_from_memory(&rendered.data)
-                    .map_err(|e| backend_err(format!("decode rendered tile: {e}")))?
+                    .map_err(backend_err("decode rendered tile"))?
                     .to_rgba8();
 
                 match &mut composite {
@@ -373,17 +382,17 @@ fn warp_to_tile_mem(
     tile_size: u32,
     style: &EffectiveStyle,
 ) -> MaptileResult<Dataset> {
-    let web_mercator = SpatialRef::from_epsg(3857)
-        .map_err(|e| backend_err(format!("Failed to create EPSG:3857: {}", e)))?;
+    let web_mercator =
+        SpatialRef::from_epsg(3857).map_err(backend_err("create EPSG:3857 spatial reference"))?;
 
-    let mem_driver = DriverManager::get_driver_by_name("MEM")
-        .map_err(|e| backend_err(format!("Failed to get MEM driver: {}", e)))?;
+    let mem_driver =
+        DriverManager::get_driver_by_name("MEM").map_err(backend_err("get MEM driver"))?;
 
     let band_count = dataset.raster_count().max(1);
 
     let mut warped = mem_driver
         .create_with_band_type::<f64, _>("", tile_size as usize, tile_size as usize, band_count)
-        .map_err(|e| backend_err(format!("Failed to create output: {}", e)))?;
+        .map_err(backend_err("create output dataset"))?;
 
     let pixel_size_x = (max_x - min_x) / tile_size as f64;
     let pixel_size_y = (max_y - min_y) / tile_size as f64;
@@ -391,10 +400,10 @@ fn warp_to_tile_mem(
 
     warped
         .set_geo_transform(&geo_transform)
-        .map_err(|e| backend_err(format!("Failed to set geotransform: {}", e)))?;
+        .map_err(backend_err("set geotransform"))?;
     warped
         .set_spatial_ref(&web_mercator)
-        .map_err(|e| backend_err(format!("Failed to set SRS: {}", e)))?;
+        .map_err(backend_err("set spatial reference"))?;
 
     for index in 1..=band_count {
         let mut band = warped.rasterband(index).map_err(MaptileError::backend)?;
@@ -471,6 +480,29 @@ impl TileSource for PostgresOutDbRasterSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warp_preserves_the_gdal_error() {
+        use std::error::Error;
+
+        let dataset = DriverManager::get_driver_by_name("MEM")
+            .unwrap()
+            .create_with_band_type::<u8, _>("", 1, 1, 1)
+            .unwrap();
+        let document = raster_style::Style::from_json(
+            r#"{"version":"3.0","renderer":{"type":"gray","bidx":[1]}}"#,
+        )
+        .unwrap();
+        let style = EffectiveStyle::from_raster_style(document).unwrap();
+        // The GDAL binding rejects dimensions outside c_int before allocation.
+        let error = warp_to_tile_mem(&dataset, 0.0, 0.0, 1.0, 1.0, u32::MAX, &style).unwrap_err();
+        assert_eq!(error.kind(), crate::error::ErrorKind::Backend);
+        assert!(error.to_string().contains("create output dataset"));
+        assert!(
+            std::iter::successors(error.source(), |&e| e.source())
+                .any(|e| e.is::<gdal::errors::GdalError>())
+        );
+    }
 
     #[test]
     fn composite_jpeg_is_encoded_as_jpeg() {
