@@ -9,7 +9,6 @@
 //! and null checks. [`MAX_DEPTH`], [`MAX_IN_VALUES`], and [`MAX_LITERAL_BYTES`]
 //! bound the accepted expressions. PostgreSQL table sources apply geographic
 //! bounding boxes separately through [`crate::sources::TileQuery::bbox`].
-#![allow(dead_code, unused_imports)]
 
 use std::collections::HashSet;
 
