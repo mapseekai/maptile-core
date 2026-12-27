@@ -549,13 +549,30 @@ async fn changed_file_is_not_served_with_stale_metadata() {
         .unwrap()
         .write_all(b"changed")
         .unwrap();
-    assert!(
-        src.get_tile(TILE, None)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("changed")
-    );
+    assert!(matches!(
+        src.get_tile(TILE, None).await,
+        Err(MaptileError::VersionChanged(_))
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn geometry_recheck_distinguishes_io_failure_from_removal() {
+    let f = fixture_points(&[(10.0, 60.0)], true);
+    let source = GeoParquetSource::open(f.config()).unwrap();
+    let saved = f.path.with_extension("saved");
+    std::fs::rename(&f.path, &saved).unwrap();
+    std::os::unix::fs::symlink(&f.path, &f.path).unwrap();
+    let expected = std::fs::metadata(&f.path).unwrap_err();
+    assert!(matches!(
+        source.get_tile(TILE, None).await,
+        Err(MaptileError::Io(error)) if error.raw_os_error() == expected.raw_os_error()
+    ));
+    std::fs::remove_file(&f.path).unwrap();
+    assert!(matches!(
+        source.get_tile(TILE, None).await,
+        Err(MaptileError::VersionChanged(_))
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -12,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 const FIXTURE_PATH: &str = "tests/fixtures/sample.pmtiles";
+const STRONG_ETAG: &str = "ETag: \"fixture-v1\"\r\n";
 
 #[path = "../../common/pmtiles.rs"]
 mod fixture;
@@ -25,6 +26,7 @@ async fn start_range_server(
     data: Arc<Vec<u8>>,
     unavailable: Arc<AtomicBool>,
     content_encoding: Arc<Mutex<&'static str>>,
+    etag_header: &'static str,
 ) -> (u16, tokio::sync::oneshot::Sender<()>, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -42,7 +44,7 @@ async fn start_range_server(
                     let data = data.clone();
                     let content_encoding = *content_encoding.lock().unwrap();
                     tokio::spawn(handle_connection(
-                        stream, data, unavailable.load(Ordering::Acquire), content_encoding,
+                        stream, data, unavailable.load(Ordering::Acquire), content_encoding, etag_header,
                     ));
                 }
             }
@@ -57,6 +59,7 @@ async fn handle_connection(
     data: Arc<Vec<u8>>,
     unavailable: bool,
     content_encoding: &str,
+    etag_header: &str,
 ) {
     let (reader, mut writer) = stream.into_split();
     let mut buf_reader = BufReader::new(reader);
@@ -112,7 +115,7 @@ async fn handle_connection(
         "HTTP/1.1 {status}\r\n\
          Content-Type: application/octet-stream\r\n\
          Content-Length: {content_len}\r\n\
-         ETag: \"fixture-v1\"\r\n\
+         {etag_header}\
          {content_range}\
          {content_encoding}\
          Accept-Ranges: bytes\r\n\
@@ -133,8 +136,13 @@ async fn open_and_get_tile_over_http() {
     let data = Arc::new(bytes);
 
     let unavailable = Arc::new(AtomicBool::new(false));
-    let (port, _shutdown, _) =
-        start_range_server(data, unavailable.clone(), Arc::new(Mutex::new(""))).await;
+    let (port, _shutdown, _) = start_range_server(
+        data,
+        unavailable.clone(),
+        Arc::new(Mutex::new("")),
+        STRONG_ETAG,
+    )
+    .await;
 
     let cfg = PmtilesConfig {
         id: "h".into(),
@@ -161,12 +169,47 @@ async fn open_and_get_tile_over_http() {
 }
 
 #[tokio::test]
+async fn versioned_url_still_requires_a_strong_etag() {
+    use maptile_core::error::MaptileError;
+
+    let data = Arc::new(tokio::fs::read(FIXTURE_PATH).await.unwrap());
+    for header in ["", "ETag: W/\"fixture-v1\"\r\n", STRONG_ETAG] {
+        let (port, _shutdown, _) = start_range_server(
+            data.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new("")),
+            header,
+        )
+        .await;
+        let result = HttpPmtilesSource::open(PmtilesConfig {
+            id: "versioned".into(),
+            path: format!("http://127.0.0.1:{port}/v1/sample.pmtiles?version=1"),
+            serve_as: None,
+            description: None,
+        })
+        .await;
+        if header == STRONG_ETAG {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(&error, MaptileError::Backend(cause)
+                    if matches!(cause.downcast_ref(), Some(pmtiles::PmtError::Reading(e))
+                        if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("strong ETag"))),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn concurrent_readers_share_one_http_leaf_range() {
     let unavailable = Arc::new(AtomicBool::new(false));
     let (port, _shutdown, requests) = start_range_server(
         Arc::new(fixture::leaf_archive(0)),
         unavailable.clone(),
         Arc::new(Mutex::new("")),
+        STRONG_ETAG,
     )
     .await;
     let cfg = PmtilesConfig {
@@ -214,8 +257,13 @@ async fn rejects_non_identity_codings_on_open_and_tile_read() {
     let data = Arc::new(tokio::fs::read(FIXTURE_PATH).await.unwrap());
     let identity = "Content-Encoding: iDeNtItY,\tIDENTITY\r\nContent-Encoding: identity\r\n";
     let codings = Arc::new(Mutex::new(identity));
-    let (port, _shutdown, _) =
-        start_range_server(data, Arc::new(AtomicBool::new(false)), codings.clone()).await;
+    let (port, _shutdown, _) = start_range_server(
+        data,
+        Arc::new(AtomicBool::new(false)),
+        codings.clone(),
+        STRONG_ETAG,
+    )
+    .await;
     let cfg = PmtilesConfig {
         id: "coded".into(),
         path: format!("http://127.0.0.1:{port}/sample.pmtiles"),

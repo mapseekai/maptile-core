@@ -41,7 +41,7 @@ pub mod tools {
 use crate::cache::ContentVersion;
 use crate::control::{CatalogBuildLease, SourceReadLease};
 use crate::error::{MaptileError, MaptileResult};
-use crate::io::file_stamp::FileStamp;
+use crate::io::file_stamp::{FileStamp, verify_snapshot};
 use crate::sources::archive_inspection::{
     ArchiveSourceType, inspect_archive, set_raster_tile_size,
 };
@@ -155,16 +155,18 @@ impl Drop for UncheckedConnection {
 }
 
 impl ArchiveSnapshot {
+    fn verify(&self) -> MaptileResult<()> {
+        verify_snapshot(std::fs::canonicalize(&self.alias), &self.main, &self.id)?;
+        verify_snapshot(
+            ArchiveStamp::read(&self.main, &self.wal),
+            &self.stamp,
+            &self.id,
+        )
+    }
+
     async fn check(self: &Arc<Self>) -> MaptileResult<()> {
         let archive = self.clone();
-        run_blocking(move || {
-            if matches_archive(&archive.alias, &archive.main, &archive.wal, &archive.stamp) {
-                Ok(())
-            } else {
-                Err(MaptileError::VersionChanged(archive.id.clone()))
-            }
-        })
-        .await
+        run_blocking(move || archive.verify()).await
     }
 }
 
@@ -275,15 +277,20 @@ impl MbtilesSource {
             format: public_format,
             encoding: inspection.encoding,
         };
-        if !matches_archive(&cfg.path, &archive_path, &wal_path, &stamp) {
-            return Err(MaptileError::VersionChanged(cfg.id));
-        }
         let content_version =
             ContentVersion::from_input(format!("{cfg:?}:{archive_path:?}:{stamp:?}").as_bytes());
+        let archive = ArchiveSnapshot {
+            id: cfg.id,
+            alias: cfg.path,
+            main: archive_path,
+            wal: wal_path,
+            stamp,
+        };
+        archive.verify()?;
 
         tracing::info!(
             "MbtilesSource '{}' opened: native={:?} encoding={:?} serve_as={:?}",
-            cfg.id,
+            archive.id,
             inspection.format,
             inspection.encoding,
             cfg.serve_as
@@ -294,21 +301,10 @@ impl MbtilesSource {
             tj: inspection.tilejson,
             info,
             default_encoding,
-            archive: Arc::new(ArchiveSnapshot {
-                id: cfg.id,
-                alias: cfg.path,
-                main: archive_path,
-                wal: wal_path,
-                stamp,
-            }),
+            archive: Arc::new(archive),
             content_version,
         })
     }
-}
-
-fn matches_archive(alias: &Path, archive: &Path, wal: &Path, stamp: &ArchiveStamp) -> bool {
-    std::fs::canonicalize(alias).is_ok_and(|path| path == archive)
-        && ArchiveStamp::read(archive, wal).is_ok_and(|current| current == *stamp)
 }
 
 fn parse_format_str(s: &str) -> Option<TileFormat> {

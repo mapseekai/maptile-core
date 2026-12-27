@@ -500,6 +500,36 @@ mod mbtiles {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn archive_recheck_distinguishes_io_failure_from_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snapshot.mbtiles");
+        let file = fixture();
+        std::os::unix::fs::symlink(file.path(), &path).unwrap();
+        let source = MbtilesSource::open(MbtilesConfig {
+            id: "snapshot".into(),
+            path: path.clone(),
+            serve_as: None,
+            description: None,
+        })
+        .await
+        .unwrap();
+        let coord = TileCoord { z: 0, x: 0, y: 0 };
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        let expected = path.canonicalize().unwrap_err();
+        assert!(matches!(
+            source.get_tile(coord, None).await,
+            Err(MaptileError::Io(error)) if error.raw_os_error() == expected.raw_os_error()
+        ));
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            source.get_tile(coord, None).await,
+            Err(MaptileError::VersionChanged(id)) if id == "snapshot"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn retargeting_opening_symlink_requires_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let first = fixture();

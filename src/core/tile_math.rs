@@ -1,40 +1,74 @@
-//! Helpers for slippy-tile coordinate math safe for the full u8 zoom range.
+//! Slippy-tile coordinate math. Use [`try_tile_index`] and [`try_bbox_to_xyz`]
+//! to check externally supplied zoom levels against [`MAX_ZOOM`].
 
 // Adapted from MapLibre Martin's martin-tile-utils 0.7.8 (MIT OR Apache-2.0).
 // See third_party/martin for both licenses.
 // Portions originate in mbtileserver-rs by Kaveh Karimi (MIT OR Apache-2.0).
 
-use crate::error::MaptileError;
+use crate::error::{MaptileError, MaptileResult};
 use std::f64::consts::PI;
 
 const EARTH_CIRCUMFERENCE: f64 = 40_075_016.685_578_5;
 const EARTH_RADIUS: f64 = EARTH_CIRCUMFERENCE / 2.0 / PI;
-/// Maximum web-mercator zoom level we support before tile counts no
-/// longer fit in `u32`. (`2^30` ≈ 1 billion tiles per axis.)
+/// Highest Web Mercator zoom supported by the tile service.
 pub const MAX_ZOOM: u8 = 30;
 
-/// `2^z` as `u32`, returning `Err` for zooms that would overflow.
-#[inline]
-pub fn tiles_per_axis(z: u8) -> Result<u32, MaptileError> {
+fn validate_zoom(z: u8) -> MaptileResult<()> {
     if z > MAX_ZOOM {
-        Err(MaptileError::Config(format!(
+        return Err(MaptileError::Config(format!(
             "zoom level {z} exceeds MAX_ZOOM ({MAX_ZOOM})"
-        )))
-    } else {
-        Ok(1u32 << z)
+        )));
     }
+    Ok(())
 }
 
-/// Convert longitude and latitude to a tile (x,y) coordinates for a given zoom
+/// Number of tiles per axis at zoom `z`.
+///
+/// # Errors
+/// Returns [`MaptileError::Config`] if `z` exceeds [`MAX_ZOOM`].
+#[inline]
+pub fn tiles_per_axis(z: u8) -> Result<u32, MaptileError> {
+    validate_zoom(z)?;
+    Ok(1u32 << z)
+}
+
+/// Convert longitude and latitude to tile coordinates `(x, y)` at a supported zoom.
+///
+/// # Examples
+/// ```
+/// use maptile_core::prelude::try_tile_index;
+///
+/// # fn main() -> maptile_core::prelude::MaptileResult<()> {
+/// assert_eq!(try_tile_index(0.0, 0.0, 1)?, (1, 1));
+/// assert!(try_tile_index(0.0, 0.0, 31).is_err());
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+/// Returns [`MaptileError::Config`] if `zoom` exceeds [`MAX_ZOOM`].
+pub fn try_tile_index(lng: f64, lat: f64, zoom: u8) -> MaptileResult<(u32, u32)> {
+    validate_zoom(zoom)?;
+    Ok(tile_index(lng, lat, zoom))
+}
+
+/// Convert longitude and latitude to tile coordinates `(x, y)`.
+///
+/// Zoom 31 is retained for compatibility. Use [`try_tile_index`] to enforce [`MAX_ZOOM`].
+///
+/// # Panics
+/// Panics if `zoom >= 32`, even when overflow checks are disabled.
 #[must_use]
 #[expect(clippy::cast_possible_truncation)]
 #[expect(clippy::cast_sign_loss)]
 pub fn tile_index(lng: f64, lat: f64, zoom: u8) -> (u32, u32) {
-    let tile_size = EARTH_CIRCUMFERENCE / f64::from(1_u32 << zoom);
+    let count = 1_u32
+        .checked_shl(u32::from(zoom))
+        .expect("zoom must be less than 32");
+    let tile_size = EARTH_CIRCUMFERENCE / f64::from(count);
     let (x, y) = wgs84_to_webmercator(lng, lat);
-    let col = ((EARTH_CIRCUMFERENCE.mul_add(0.5, x).abs() / tile_size) as u32).min((1 << zoom) - 1);
-    let row =
-        ((EARTH_CIRCUMFERENCE.mul_add(0.5, -y).abs() / tile_size) as u32).min((1 << zoom) - 1);
+    let col = ((EARTH_CIRCUMFERENCE.mul_add(0.5, x).abs() / tile_size) as u32).min(count - 1);
+    let row = ((EARTH_CIRCUMFERENCE.mul_add(0.5, -y).abs() / tile_size) as u32).min(count - 1);
     (col, row)
 }
 
@@ -76,7 +110,38 @@ pub(crate) fn tile_mercator_bbox(z: u8, x: u32, y: u32) -> [f64; 4] {
     tile_bbox(x, y, tile_length)
 }
 
-/// Convert bounding box to a tile box `(min_x, min_y, max_x, max_y)` for a given zoom
+/// Convert a WGS84 bounding box to `(min_x, min_y, max_x, max_y)` at a supported zoom.
+///
+/// # Examples
+/// ```
+/// use maptile_core::prelude::try_bbox_to_xyz;
+///
+/// # fn main() -> maptile_core::prelude::MaptileResult<()> {
+/// assert_eq!(try_bbox_to_xyz(-1.0, -1.0, 1.0, 1.0, 1)?, (0, 0, 1, 1));
+/// assert!(try_bbox_to_xyz(-1.0, -1.0, 1.0, 1.0, 32).is_err());
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+/// Returns [`MaptileError::Config`] if `zoom` exceeds [`MAX_ZOOM`].
+pub fn try_bbox_to_xyz(
+    left: f64,
+    bottom: f64,
+    right: f64,
+    top: f64,
+    zoom: u8,
+) -> MaptileResult<(u32, u32, u32, u32)> {
+    validate_zoom(zoom)?;
+    Ok(bbox_to_xyz(left, bottom, right, top, zoom))
+}
+
+/// Convert a WGS84 bounding box to tile coordinates `(min_x, min_y, max_x, max_y)`.
+///
+/// Zoom 31 is retained for compatibility. Use [`try_bbox_to_xyz`] to enforce [`MAX_ZOOM`].
+///
+/// # Panics
+/// Panics if `zoom >= 32`, even when overflow checks are disabled.
 #[must_use]
 pub fn bbox_to_xyz(left: f64, bottom: f64, right: f64, top: f64, zoom: u8) -> (u32, u32, u32, u32) {
     let (min_col, min_row) = tile_index(left, top, zoom);
@@ -154,6 +219,55 @@ mod tests {
     #[test]
     fn z255_errors() {
         assert!(tiles_per_axis(255).is_err());
+    }
+
+    #[test]
+    fn checked_conversions_preserve_supported_coordinates() {
+        for z in 0..=MAX_ZOOM {
+            let count = 1_u32 << z;
+            let mid = count / 2;
+            assert_eq!(try_tile_index(0.0, 0.0, z).unwrap(), (mid, mid));
+            assert_eq!(
+                try_bbox_to_xyz(-180.0, -85.051_128_78, 180.0, 85.051_128_78, z).unwrap(),
+                (0, 0, count - 1, count - 1)
+            );
+        }
+    }
+
+    #[test]
+    fn checked_conversions_reject_unsupported_zooms() {
+        for z in [31, 32, 255] {
+            assert!(matches!(
+                try_tile_index(0.0, 0.0, z),
+                Err(MaptileError::Config(_))
+            ));
+            assert!(matches!(
+                try_bbox_to_xyz(-1.0, -1.0, 1.0, 1.0, z),
+                Err(MaptileError::Config(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn legacy_conversions_preserve_zoom_31() {
+        let mid = 1 << 30;
+        assert_eq!(tile_index(0.0, 0.0, 31), (mid, mid));
+        assert_eq!(
+            bbox_to_xyz(-180.0, -85.051_128_78, 180.0, 85.051_128_78, 31),
+            (0, 0, (1 << 31) - 1, (1 << 31) - 1)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "zoom must be less than 32")]
+    fn tile_index_rejects_zoom_32() {
+        let _ = tile_index(0.0, 0.0, 32);
+    }
+
+    #[test]
+    #[should_panic(expected = "zoom must be less than 32")]
+    fn bbox_to_xyz_rejects_zoom_255() {
+        let _ = bbox_to_xyz(-1.0, -1.0, 1.0, 1.0, 255);
     }
 
     #[test]

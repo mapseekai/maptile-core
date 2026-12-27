@@ -3,7 +3,7 @@
 use super::{
     SourceKind, TileCoord, TileEncoding, TileFormat, TileInfo, TileQuery, TileResponse, TileSource,
 };
-use crate::io::file_stamp::FileStamp;
+use crate::io::file_stamp::{FileStamp, verify_snapshot};
 use crate::{
     cache::{CacheZoomRange, ContentVersion},
     error::{MaptileError, MaptileResult},
@@ -109,9 +109,7 @@ impl ParquetArchiveSource {
         }
         let stamp = FileStamp::read(&cfg.path)?;
         let tiles = read_tile_archive(&cfg, &stamp);
-        if !matches!(FileStamp::read(&cfg.path), Ok(current) if current == stamp) {
-            return Err(MaptileError::VersionChanged("Parquet archive file".into()));
-        }
+        verify_snapshot(FileStamp::read(&cfg.path), &stamp, "Parquet archive file")?;
         let tiles = tiles?;
         let revision = ContentVersion::from_input(format!("{cfg:?}:{stamp:?}").as_bytes());
         let mut tj = tilejson::tilejson! { tiles: vec![] };

@@ -11,7 +11,7 @@ pub use super::remote::{
 };
 use super::remote::{RemoteLocation, capture_http_at_etag};
 use crate::error::{MaptileError, MaptileResult};
-use crate::io::file_stamp::FileStamp;
+use crate::io::file_stamp::{FileStamp, verify_snapshot};
 use crate::sources::{
     SourceKind, TileCoord, TileEncoding, TileFormat, TileInfo, TileQuery, TileResponse, TileSource,
     request::validate_source_request,
@@ -109,9 +109,7 @@ impl GeoParquetSource {
         let path = cfg.path.canonicalize()?;
         let stamp = FileStamp::read(&path)?;
         let geometry = GeometrySource::open(&cfg)?;
-        if !matches!(FileStamp::read(&cfg.path), Ok(current) if current == stamp) {
-            return Err(MaptileError::VersionChanged("local GeoParquet file".into()));
-        }
+        verify_snapshot(FileStamp::read(&cfg.path), &stamp, "local GeoParquet file")?;
         let identity = format!("{cfg:?}:{path:?}:{stamp:?}");
         let content_version = crate::cache::ContentVersion::from_input(identity.as_bytes());
         Ok(Self::from_opened(cfg, geometry, content_version))

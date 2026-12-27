@@ -28,7 +28,7 @@ use super::pool::{DuckDbPoolStatus, QueryPool, SpatialManager};
 use super::query::{FinishQuery, GeoParquetQueryOptions, QueryControl};
 use super::remote::{DuckDbSecret, RemoteLocation, remote_error};
 use crate::error::{MaptileError, MaptileResult};
-use crate::io::file_stamp::FileStamp;
+use crate::io::file_stamp::{FileStamp, verify_snapshot};
 use crate::sources::{TileCoord, TileQuery};
 
 pub(super) struct GeometrySource {
@@ -299,10 +299,8 @@ impl GeometrySource {
 }
 
 fn check_stamp(local: &Option<(PathBuf, FileStamp)>) -> MaptileResult<()> {
-    if let Some((path, stamp)) = local
-        && !matches!(FileStamp::read(path), Ok(current) if current == *stamp)
-    {
-        return Err(MaptileError::VersionChanged("local geometry file".into()));
+    if let Some((path, stamp)) = local {
+        verify_snapshot(FileStamp::read(path), stamp, "local geometry file")?;
     }
     Ok(())
 }
