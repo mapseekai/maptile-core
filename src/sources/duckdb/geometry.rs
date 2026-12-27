@@ -226,7 +226,7 @@ impl GeometrySource {
             let sql = self.query.bounds_sql.clone();
             match self
                 .pool
-                .run(deadline, None, move |conn| scan_bounds(conn, &sql, mode))
+                .run(deadline, move |conn| scan_bounds(conn, &sql, mode))
                 .await
             {
                 Ok(bounds) => self.bounds = bounds,
@@ -246,7 +246,6 @@ impl GeometrySource {
     pub async fn read_tile(
         &self,
         xyz: TileCoord,
-        file_lease: Option<Arc<dyn Send + Sync>>,
         query: Option<&TileQuery<'_>>,
     ) -> MaptileResult<bytes::Bytes> {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(self.options.timeout_ms);
@@ -255,7 +254,7 @@ impl GeometrySource {
         let options = self.options.clone();
         let result = self
             .pool
-            .run(deadline, file_lease, move |conn| {
+            .run(deadline, move |conn| {
                 check_stamp(&local)?;
                 let params = bound
                     .params
