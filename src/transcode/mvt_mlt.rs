@@ -155,7 +155,6 @@ fn check_mvt_geometry_commands(
     let mut has_move = false;
     let mut cursor = Coord { x: 0i32, y: 0i32 };
     let mut pending_ring = false;
-    let mut polygon_ring_points = 0usize;
 
     while let Some(header) = commands.next() {
         let cmd_id = header & 0x7;
@@ -193,10 +192,7 @@ fn check_mvt_geometry_commands(
                     has_move = true;
                     if kind == GeomType::Polygon {
                         pending_ring = true;
-                        polygon_ring_points = cmd_count;
                     }
-                } else if kind == GeomType::Polygon {
-                    polygon_ring_points = polygon_ring_points.saturating_add(cmd_count);
                 }
             }
             7 => {
@@ -204,12 +200,8 @@ fn check_mvt_geometry_commands(
                 if kind != GeomType::Polygon || !pending_ring || cmd_count != 1 {
                     return Err(transcode_error("invalid MVT ClosePath command"));
                 }
-                if polygon_ring_points == 0 {
-                    return Err(transcode_error("empty MVT polygon ring before ClosePath"));
-                }
                 pending_ring = false;
                 has_move = false;
-                polygon_ring_points = 0;
             }
             _ => {
                 return Err(transcode_error("unknown MVT geometry command id"));
@@ -562,6 +554,21 @@ mod tests {
     }
 
     #[test]
+    fn polygon_commands_require_a_pending_ring_and_close_path() {
+        let polygon = Some(mvt::proto::GeomType::Polygon as i32);
+        let triangle = [9, 0, 0, 18, 2, 0, 0, 2];
+        check_mvt_geometry_commands(polygon, triangle.into_iter().chain([15])).unwrap();
+        assert!(matches!(
+            check_mvt_geometry_commands(polygon, triangle.into_iter()),
+            Err(MaptileError::Transcode(message)) if message.contains("unclosed")
+        ));
+        assert!(matches!(
+            check_mvt_geometry_commands(polygon, [15].into_iter()),
+            Err(MaptileError::Transcode(message)) if message.contains("ClosePath")
+        ));
+    }
+
+    #[test]
     fn truncated_mvt_geometry_returns_an_error() {
         let input = mvt::encode(&mvt::proto::Tile {
             layers: vec![mvt::proto::Layer {
@@ -585,7 +592,7 @@ mod tests {
             vec![18, 0, 0],                  // LineTo before MoveTo on Point/LineString
             vec![9, 0, 0, 15],               // ClosePath on Point
             vec![12],                        // Unknown command id 4
-            vec![9, 0, 0, 18, 2, 2],         // Unclosed polygon ring (would pass linestring)
+            vec![9, 0, 0, 18, 2, 2],         // LineTo declares two points but only supplies one
             vec![17, u32::MAX - 1, 0, 2, 0], // Positive overflowing zigzag delta
             vec![17, u32::MAX, 0, 1, 0],     // Negative overflowing zigzag delta
         ] {
