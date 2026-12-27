@@ -322,7 +322,7 @@ pub(super) fn validate_single_file_path(path: &Path) -> MaptileResult<()> {
 pub(super) fn single_file_path(path: &Path) -> MaptileResult<PathBuf> {
     validate_single_file_path(path)?;
     let path = normalized_local_path(path.canonicalize()?)?;
-    if !path.is_file() {
+    if !path.metadata()?.is_file() {
         return Err(config("GeoParquet input must be a regular file"));
     }
     Ok(path)
