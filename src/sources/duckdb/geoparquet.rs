@@ -382,11 +382,7 @@ impl TileSource for GeoParquetSource {
         query: Option<&TileQuery<'_>>,
     ) -> MaptileResult<TileResponse> {
         validate_source_request(self, &[xyz], query)?;
-        if xyz.z < self.minzoom
-            || xyz.z > self.maxzoom
-            || xyz.x >= (1u32 << xyz.z)
-            || xyz.y >= (1u32 << xyz.z)
-        {
+        if xyz.z < self.minzoom || xyz.z > self.maxzoom {
             return Err(MaptileError::TileNotFound(xyz.z, xyz.x, xyz.y));
         }
         Ok(TileResponse {
