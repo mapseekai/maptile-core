@@ -54,8 +54,8 @@ pub use bytes::Bytes;
 pub use tilejson::TileJSON;
 
 pub use crate::sources::tile_math::{
-    bbox_to_xyz, get_zoom_precision, tile_index, webmercator_to_wgs84, wgs84_to_webmercator,
-    xyz_to_bbox,
+    bbox_to_xyz, get_zoom_precision, tile_index, try_bbox_to_xyz, try_tile_index,
+    webmercator_to_wgs84, wgs84_to_webmercator, xyz_to_bbox,
 };
 pub use crate::transcode::transcode_with_gzip;
 pub use crate::watch::{SourceWatcher, WatchEvent};

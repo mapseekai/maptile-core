@@ -1,5 +1,25 @@
 use std::{fs, io, time::SystemTime};
 
+/// A missing snapshot is stale. Other I/O errors leave its identity unknown.
+#[cfg(any(
+    test,
+    feature = "mbtiles",
+    feature = "duckdb",
+    feature = "parquet-archive",
+    feature = "raster"
+))]
+pub(crate) fn verify_snapshot<T: PartialEq>(
+    current: io::Result<T>,
+    expected: &T,
+    source: &str,
+) -> crate::error::MaptileResult<()> {
+    match current {
+        Ok(value) if &value == expected => Ok(()),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => Err(crate::error::MaptileError::VersionChanged(source.into())),
+    }
+}
+
 /// Identity captured before opening a reader that uses an immutable local file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileStamp {
@@ -120,5 +140,29 @@ impl FileStamp {
     #[cfg(feature = "mbtiles")]
     pub(crate) fn len(&self) -> u64 {
         self.len
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::{ErrorKind, MaptileError};
+
+    #[test]
+    fn snapshot_checks_preserve_io_causes_and_retry_classification() {
+        for (kind, category, retryable) in [
+            (io::ErrorKind::PermissionDenied, ErrorKind::Backend, false),
+            (io::ErrorKind::TimedOut, ErrorKind::Deadline, true),
+        ] {
+            let err = verify_snapshot(Err(io::Error::new(kind, "metadata probe")), &1, "archive")
+                .unwrap_err();
+            assert_eq!(err.kind(), category);
+            assert_eq!(err.is_retryable(), retryable);
+            let MaptileError::Io(cause) = err else {
+                panic!("expected an I/O error");
+            };
+            assert_eq!(cause.kind(), kind);
+            assert_eq!(cause.to_string(), "metadata probe");
+        }
     }
 }

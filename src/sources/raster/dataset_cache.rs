@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 
 use crate::cache::ContentVersion;
 use crate::error::{MaptileError, MaptileResult};
-use crate::io::file_stamp::FileStamp;
+use crate::io::file_stamp::{FileStamp, verify_snapshot};
 
 const DEFAULT_TTL_SECONDS: u64 = 600;
 const DEFAULT_CAPACITY: u64 = 100;
@@ -158,12 +158,12 @@ async fn local_file_identity(path: PathBuf) -> MaptileResult<Option<(PathBuf, Fi
 async fn open(path: PathBuf, stamp: Option<FileStamp>) -> MaptileResult<CachedDataset> {
     crate::transport::run_blocking(move || {
         let dataset = Dataset::open(&path).map_err(MaptileError::backend)?;
-        if let Some(stamp) = stamp
-            && FileStamp::read(&path).ok().as_ref() != Some(&stamp)
-        {
-            return Err(MaptileError::VersionChanged(
-                "GDAL dataset changed while opening".into(),
-            ));
+        if let Some(stamp) = stamp {
+            verify_snapshot(
+                FileStamp::read(&path),
+                &stamp,
+                "GDAL dataset changed while opening",
+            )?;
         }
         Ok(Arc::new(Mutex::new(dataset)))
     })

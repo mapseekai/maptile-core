@@ -24,7 +24,7 @@ use super::pool::{load_spatial, spatial_database};
 use super::query::{FinishQuery, QueryControl};
 use super::{identifier, literal};
 use crate::error::{MaptileError, MaptileResult};
-use crate::io::file_stamp::FileStamp;
+use crate::io::file_stamp::{FileStamp, verify_snapshot};
 use crate::sources::{SourceKind, TileCoord, TileInfo, TileQuery, TileResponse, TileSource};
 
 /// Local FlatGeobuf geometry source settings. Geometry and CRS are discovered
@@ -117,9 +117,7 @@ impl FlatGeobufSource {
         validate_config(&cfg)?;
         let stamp = FileStamp::read(&cfg.path)?;
         let geometry = GeometrySource::open_flatgeobuf(&cfg)?;
-        if !matches!(FileStamp::read(&cfg.path), Ok(current) if current == stamp) {
-            return Err(MaptileError::VersionChanged("local FlatGeobuf file".into()));
-        }
+        verify_snapshot(FileStamp::read(&cfg.path), &stamp, "local FlatGeobuf file")?;
         #[cfg(any(unix, windows))]
         let version = crate::cache::ContentVersion::from_input(
             format!("flatgeobuf:{cfg:?}:{stamp:?}").as_bytes(),

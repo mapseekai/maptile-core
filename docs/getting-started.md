@@ -56,6 +56,23 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 - `serve_as: None` 沿用归档声明的格式；格式转码见 [格式与压缩编码](sources.md#格式与压缩编码)。
 - 注册前调用 `source.tilejson()` 读取元数据；发布后通过 `catalog.catalog().snapshot().describe(id)` 获取描述符。库内 TileJSON 不包含对外瓦片 URL。
 
+### 从经纬度计算瓦片坐标
+
+使用当前仓库源码时，若缩放级别来自请求，可用 `try_tile_index` 计算单点所在瓦片，或用 `try_bbox_to_xyz` 计算覆盖范围。两者只检查缩放级别，超过 `MAX_TILE_ZOOM`（30）时返回 `MaptileError::Config`。
+
+```rust
+use maptile_core::prelude::{MaptileResult, try_bbox_to_xyz, try_tile_index};
+
+fn main() -> MaptileResult<()> {
+    let z = 1;
+    assert_eq!(try_tile_index(0.0, 0.0, z)?, (1, 1));
+    assert_eq!(try_bbox_to_xyz(-1.0, -1.0, 1.0, 1.0, z)?, (0, 0, 1, 1));
+    Ok(())
+}
+```
+
+原有的 `tile_index` 和 `bbox_to_xyz` 保留 z=31 的计算结果。传入 z≥32 时，无论是否启用溢出检查，两个函数都会 panic。
+
 ## 5. 处理瓦片结果与 HTTP 适配
 
 `stack.read` 返回 `TileOutcome`：

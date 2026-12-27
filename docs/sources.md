@@ -7,7 +7,7 @@
 | 数据形态 | 入口 | Feature | 准备条件 |
 | --- | --- | --- | --- |
 | 本地 PMTiles v3 | `LocalPmtilesSource::open` | `pmtiles` | 可读文件路径 |
-| HTTP(S) PMTiles v3 | `HttpPmtilesSource::open` | `pmtiles` | 支持 Range 与 206 响应的 URL |
+| HTTP(S) PMTiles v3 | `HttpPmtilesSource::open` | `pmtiles` | 支持 `Range` 和 `If-Match`，返回 `206`、有效的 `Content-Range` 和强 `ETag` |
 | 对象存储 PMTiles | `CloudPmtilesSource::open_with_store` | `pmtiles,cloud` | 应用注入 `Arc<dyn ObjectStore>` |
 | 本地 MBTiles | `MbtilesSource::open` | `mbtiles` | 可读 SQLite 归档 |
 | PostGIS 表 | `PostgresTableSource::open` | `postgres` | PostgreSQL ≥ 11、PostGIS ≥ 3.0 与空间表 |
@@ -19,6 +19,8 @@
 ## PMTiles 与 MBTiles
 
 ### PMTiles
+
+HTTP 端点必须按请求的字节范围返回原始归档数据，不能对响应体再做压缩。首次读取时，驱动会记录强 `ETag`、归档总长度和重定向后的最终 URL。即使 URL 带有版本号，缺少 `ETag` 或只返回弱标记（如 `W/"v1"`）也会导致打开失败。后续范围请求携带 `If-Match`，以上三项必须保持一致。
 
 本地、HTTP 与对象存储 PMTiles 共用 `PmtilesConfig`。挂载多个归档时，可注入共享叶目录缓存 `PmtDirectoryCache`（克隆即共享同一缓存实例；对象存储源调用 `CloudPmtilesSource::open_with_store_and_cache`）：
 
