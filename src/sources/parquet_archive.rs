@@ -185,9 +185,6 @@ impl TileSource for ParquetArchiveSource {
         if self.closed.load(Ordering::Acquire) {
             return Err(MaptileError::Cancelled);
         }
-        if query.is_some_and(TileQuery::bypasses_cache) {
-            return Err(MaptileError::Unsupported("Parquet archive filters".into()));
-        }
         if self.tj.minzoom.is_some_and(|min| min > xyz.z)
             || self.tj.maxzoom.is_some_and(|max| max < xyz.z)
         {
@@ -470,6 +467,37 @@ mod tests {
         assert!(matches!(
             source.get_tile(TileCoord { z: 1, x: 0, y: 0 }, None).await,
             Err(MaptileError::TileNotFound(..))
+        ));
+        let coord = TileCoord { z: 0, x: 0, y: 0 };
+        let filter = crate::filter::parse_cql2("id = 1").unwrap();
+        let params = crate::filter::UrlQuery::from([("key".into(), "value".into())]);
+        for query in [
+            TileQuery {
+                filter: Some(&filter),
+                ..Default::default()
+            },
+            TileQuery {
+                bbox: Some([-1.0, -1.0, 1.0, 1.0]),
+                ..Default::default()
+            },
+            TileQuery {
+                url_query: Some(&params),
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(
+                source.get_tile(coord, Some(&query)).await,
+                Err(MaptileError::Unsupported(_))
+            ));
+        }
+        source.start_close();
+        assert!(matches!(
+            cloned.get_tile(coord, None).await,
+            Err(MaptileError::Cancelled)
+        ));
+        assert!(matches!(
+            cloned.get_tile(TileCoord { x: 1, ..coord }, None).await,
+            Err(MaptileError::InvalidRequest(_))
         ));
         let mut mislabeled = cfg.clone();
         mislabeled.format = TileFormat::Png;

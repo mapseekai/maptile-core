@@ -67,6 +67,20 @@ async fn outdb_preserves_sqlstate_without_displaying_database_details() {
         assert!(!rendered.contains("private outdb detail"));
         assert!(!rendered.contains(&guard.name));
     }
+
+    // Reading even the first coordinate would raise SQLSTATE 22023.
+    let coords = [
+        TileCoord { z: 0, x: 0, y: 0 },
+        TileCoord { z: 0, x: 1, y: 0 },
+    ];
+    let query = TileQuery {
+        style: Some(&style),
+        ..Default::default()
+    };
+    assert!(matches!(
+        source.read_tile_batch(&coords, Some(&query)).await,
+        Err(MaptileError::InvalidRequest(_))
+    ));
 }
 
 #[tokio::test]
@@ -198,6 +212,15 @@ async fn quoted_schema_and_function_render_real_raster() {
         .unwrap();
     assert_eq!(batch[0].data, tile.data);
     assert_eq!(batch[0].info.format, tile.info.format);
+    let missing = TileCoord { z: 1, x: 0, y: 1 };
+    let slots = source
+        .read_tile_batch_slots(&[missing, coord, missing], Some(&query))
+        .await
+        .unwrap();
+    assert!(matches!(
+        slots.as_slice(),
+        [None, Some(present), None] if present.data == tile.data
+    ));
     for x in [0, 1] {
         assert!(matches!(
             source

@@ -583,7 +583,12 @@ mod tests {
             true,
             POINTS,
         );
-        let source = FlatGeobufSource::open(fgb_config(fgb.clone())).unwrap();
+        let source = FlatGeobufSource::open(FlatGeobufSourceConfig {
+            minzoom: TILE.z,
+            maxzoom: TILE.z,
+            ..fgb_config(fgb.clone())
+        })
+        .unwrap();
         let imported = import_to_geoparquet(
             fgb,
             dir.path().join("result.parquet"),
@@ -591,7 +596,30 @@ mod tests {
         )
         .await
         .unwrap();
-        let parquet = GeoParquetSource::open(parquet_config(imported)).unwrap();
+        let parquet = GeoParquetSource::open(GeoParquetSourceConfig {
+            minzoom: TILE.z,
+            maxzoom: TILE.z,
+            ..parquet_config(imported)
+        })
+        .unwrap();
+        for reader in [&source as &dyn TileSource, &parquet] {
+            for z in [TILE.z - 1, TILE.z + 1] {
+                assert!(matches!(
+                    reader.get_tile(TileCoord { z, x: 0, y: 0 }, None).await,
+                    Err(MaptileError::TileNotFound(level, 0, 0)) if level == z
+                ));
+            }
+            for xyz in [
+                TileCoord { z: 1, x: 2, y: 0 },
+                TileCoord { z: 2, x: 0, y: 4 },
+                TileCoord { z: 31, x: 0, y: 0 },
+            ] {
+                assert!(matches!(
+                    reader.get_tile(xyz, None).await,
+                    Err(MaptileError::InvalidRequest(_))
+                ));
+            }
+        }
         let direct = source.get_tile(TILE, None).await.unwrap();
         assert_eq!(
             direct.data,

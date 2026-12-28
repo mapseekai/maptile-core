@@ -466,15 +466,6 @@ impl TileSource for PostgresOutDbRasterSource {
             None => Err(MaptileError::TileNotFound(xyz.z, xyz.x, xyz.y)),
         }
     }
-
-    async fn read_tile_batch(
-        &self,
-        coords: &[TileCoord],
-        query: Option<&TileQuery<'_>>,
-    ) -> MaptileResult<Vec<TileResponse>> {
-        validate_source_request(self, coords, query)?;
-        crate::sources::request::read_tile_batch_sequential(self, coords, query).await
-    }
 }
 
 #[cfg(test)]
