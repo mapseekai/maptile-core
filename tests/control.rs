@@ -604,10 +604,14 @@ async fn nested_partial_preserves_absent_and_empty_tiles_and_the_failing_leaf() 
 async fn parent_reserves_output_while_holding_both_child_and_leaf_bytes() {
     let roads = tile("roads", 4096);
     let water = tile("water", 4096);
-    let required = 2 * (roads.len() + water.len());
+    let parks = tile("parks", 4096);
+    // Leaf decodes are serialized. With two sibling leaves, at most one holds
+    // both buffers, so only the parent's output reservation reaches this peak.
+    let required = 2 * (roads.len() + water.len() + parks.len());
     let sources = [
         composition_source("roads", &["roads"], Ok(Some(roads))),
         composition_source("water", &["water"], Ok(Some(water))),
+        composition_source("parks", &["parks"], Ok(Some(parks))),
     ];
     let declarations = [
         decl(
@@ -618,7 +622,7 @@ async fn parent_reserves_output_while_holding_both_child_and_leaf_bytes() {
         ),
         decl(
             "outer",
-            &["inner", "water"],
+            &["inner", "water", "parks"],
             DuplicateLayer::Error,
             MemberFailurePolicy::FailFast,
         ),
@@ -629,17 +633,22 @@ async fn parent_reserves_output_while_holding_both_child_and_leaf_bytes() {
     };
     let stack = composition_stack(&sources, &declarations, limits).unwrap();
     let bytes = present_data(stack_read(&stack, "outer", 0).await.unwrap());
-    assert_eq!(bytes, tile_layers(&[("roads", 4096), ("water", 4096)]));
+    assert_eq!(
+        bytes,
+        tile_layers(&[("roads", 4096), ("water", 4096), ("parks", 4096)])
+    );
 
     let tight = CompositeLimits {
         max_work_bytes: required - 1,
         ..limits
     };
     let stack = composition_stack(&sources, &declarations, tight).unwrap();
-    assert!(matches!(
-        stack_read(&stack, "outer", 0).await,
-        Err(MaptileError::PayloadTooLarge { limit }) if limit == tight.max_work_bytes
-    ));
+    let err = stack_read(&stack, "outer", 0).await.unwrap_err();
+    assert!(
+        matches!(err, MaptileError::PayloadTooLarge { limit } if limit == tight.max_work_bytes),
+        "expected limit {}, got {err:?}",
+        tight.max_work_bytes
+    );
 }
 
 #[cfg(feature = "metrics")]
