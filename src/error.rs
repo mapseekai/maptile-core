@@ -177,7 +177,32 @@ impl MaptileError {
 
 impl From<raster_style::Error> for MaptileError {
     fn from(e: raster_style::Error) -> Self {
-        MaptileError::InvalidStyle(e.to_string())
+        // SDK paths can also contain extension URLs and caller-supplied keys.
+        let message = match e.path.as_str() {
+            "renderer.bidx"
+            | "renderer.colormap"
+            | "renderer.expression"
+            | "rescale"
+            | "curves"
+            | "percentiles"
+            | "stretch.range_policy"
+            | "color_mapping"
+            | "color_mapping.stops"
+            | "color_mapping.breaks"
+            | "color_mapping.entries"
+            | "calibration"
+            | "calibration.mode"
+            | "effects"
+            | "effects.color_formula"
+            | "pixel_selection"
+            | "rank_channel"
+            | "kind"
+            | "method"
+            | "read"
+            | "reproject" => format!("{e} ({})", e.path),
+            _ => e.to_string(),
+        };
+        Self::InvalidStyle(message)
     }
 }
 
