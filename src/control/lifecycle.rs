@@ -10,7 +10,6 @@ use tokio_util::sync::CancellationToken;
 use super::{DiscoveredDataset, SourceDescriptor, TileDriver};
 use crate::{
     cache::ContentVersion,
-    core::response::TileOutcome,
     error::{ErrorKind, MaptileError, MaptileResult},
     sources::{
         RasterPointQuery, RasterPointResponse, TileCoord, TileFormat, TileQuery, TileResponse,
@@ -146,10 +145,8 @@ impl SourceSlot {
         &self,
         coord: TileCoord,
         query: Option<&TileQuery<'_>>,
-    ) -> MaptileResult<TileOutcome> {
-        self.run(self.instance.driver()?.read(coord, query))
-            .await
-            .map(|tile| tile.map_or(TileOutcome::NoTile, TileOutcome::Present))
+    ) -> MaptileResult<Option<TileResponse>> {
+        self.run(self.instance.driver()?.read(coord, query)).await
     }
 
     pub(crate) async fn read_batch(

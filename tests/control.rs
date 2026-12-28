@@ -37,6 +37,7 @@ use tokio::{
 
 struct TestDriver {
     descriptor: SourceDescriptor,
+    response_info: TileInfo,
     tiles: Vec<Option<Bytes>>,
     error: Option<MaptileError>,
     reads: Arc<AtomicUsize>,
@@ -45,6 +46,7 @@ struct TestDriver {
 impl TestDriver {
     fn new(descriptor: SourceDescriptor, tiles: impl Into<Vec<Option<Bytes>>>) -> Self {
         Self {
+            response_info: descriptor.info,
             descriptor,
             tiles: tiles.into(),
             error: None,
@@ -74,7 +76,7 @@ impl TileDriver for TestDriver {
             .clone()
             .map(|data| TileResponse {
                 data,
-                info: self.descriptor.info,
+                info: self.response_info,
                 last_modified: None,
             }))
     }
@@ -536,6 +538,108 @@ async fn empty_is_present_no_tile_is_absent_and_transient_skip_is_partial() {
     assert!(tile.data.is_empty());
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].source.as_ref(), "fail");
+}
+
+#[tokio::test]
+async fn composite_rejects_a_non_mvt_response_from_a_declared_mvt_leaf() {
+    let source = TestDriver {
+        response_info: TileInfo::new(TileFormat::Png, TileEncoding::Uncompressed),
+        ..TestDriver::new(strict_descriptor("roads", &["roads"]), [Some(Bytes::new())])
+    };
+    let stack = composition_stack(
+        &[Arc::new(source)],
+        &[decl(
+            "map",
+            &["roads"],
+            DuplicateLayer::Error,
+            MemberFailurePolicy::SkipTransient,
+        )],
+        CompositeLimits::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        stack_read(&stack, "map", 0).await,
+        Err(MaptileError::InvalidMetadata(_))
+    ));
+}
+
+#[tokio::test]
+async fn nested_partial_preserves_absent_and_empty_tiles_and_the_failing_leaf() {
+    for data in [None, Some(Bytes::new())] {
+        let sources = [
+            composition_source("roads", &["roads"], Ok(data.clone())),
+            composition_source("water", &["water"], Err(MaptileError::Deadline)),
+        ];
+        let stack = composition_stack(
+            &sources,
+            &[
+                decl(
+                    "inner",
+                    &["roads", "water"],
+                    DuplicateLayer::Error,
+                    MemberFailurePolicy::SkipTransient,
+                ),
+                decl(
+                    "outer",
+                    &["inner"],
+                    DuplicateLayer::Error,
+                    MemberFailurePolicy::FailFast,
+                ),
+            ],
+            CompositeLimits::default(),
+        )
+        .unwrap();
+        let TileOutcome::Partial { tile, failures } = stack_read(&stack, "outer", 0).await.unwrap()
+        else {
+            panic!("expected the inner partial outcome");
+        };
+        assert_eq!(tile.map(|tile| tile.data), data);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].source.as_ref(), "water");
+        assert!(matches!(failures[0].error, MaptileError::Deadline));
+    }
+}
+
+#[tokio::test]
+async fn parent_reserves_output_while_holding_both_child_and_leaf_bytes() {
+    let roads = tile("roads", 4096);
+    let water = tile("water", 4096);
+    let required = 2 * (roads.len() + water.len());
+    let sources = [
+        composition_source("roads", &["roads"], Ok(Some(roads))),
+        composition_source("water", &["water"], Ok(Some(water))),
+    ];
+    let declarations = [
+        decl(
+            "inner",
+            &["roads"],
+            DuplicateLayer::Error,
+            MemberFailurePolicy::FailFast,
+        ),
+        decl(
+            "outer",
+            &["inner", "water"],
+            DuplicateLayer::Error,
+            MemberFailurePolicy::FailFast,
+        ),
+    ];
+    let limits = CompositeLimits {
+        max_work_bytes: required,
+        ..CompositeLimits::default()
+    };
+    let stack = composition_stack(&sources, &declarations, limits).unwrap();
+    let bytes = present_data(stack_read(&stack, "outer", 0).await.unwrap());
+    assert_eq!(bytes, tile_layers(&[("roads", 4096), ("water", 4096)]));
+
+    let tight = CompositeLimits {
+        max_work_bytes: required - 1,
+        ..limits
+    };
+    let stack = composition_stack(&sources, &declarations, tight).unwrap();
+    assert!(matches!(
+        stack_read(&stack, "outer", 0).await,
+        Err(MaptileError::PayloadTooLarge { limit }) if limit == tight.max_work_bytes
+    ));
 }
 
 #[cfg(feature = "metrics")]
