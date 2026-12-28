@@ -129,12 +129,22 @@ impl ExportCursor {
 }
 
 /// Export session pinned to the target entry and its catalog generation.
+///
+/// Debug output includes only the generation, omitting the source, scope and query.
 pub struct ExportSession<'a> {
     stack: TileStack,
     mode: ReadMode,
     target: ReadTarget<'a>,
     generation: u64,
     entry: CatalogEntry,
+}
+
+impl std::fmt::Debug for ExportSession<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportSession")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ExportSession<'_> {

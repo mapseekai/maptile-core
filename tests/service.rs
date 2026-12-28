@@ -890,6 +890,35 @@ async fn online_read_releases_unrelated_retired_drivers() {
     .unwrap();
 }
 
+#[test]
+fn export_session_debug_only_discloses_the_pinned_generation() {
+    let driver = Driver {
+        raster_style: true,
+        ..Driver::new("private-source", "private-revision", Bytes::new())
+    };
+    let stack = TileStack::builder(engine(Arc::new(driver))).build();
+    let query = TileQuery {
+        style_hash: Some(StyleHash::from_bytes([7; 32])),
+        ..Default::default()
+    };
+    let target = ReadTarget {
+        query: Some(&query),
+        ..ReadTarget::new("private-source", "private-scope")
+    };
+    let session = stack.begin_export(target).unwrap();
+    assert_eq!(
+        format!("{session:?}"),
+        format!(
+            "ExportSession {{ generation: {}, .. }}",
+            session.generation()
+        )
+    );
+    let error = stack
+        .begin_export(ReadTarget::new("missing", "private-scope"))
+        .unwrap_err();
+    assert!(matches!(error, MaptileError::SourceNotFound(_)));
+}
+
 #[tokio::test]
 async fn export_session_releases_unrelated_retired_drivers() {
     let service = engine(Arc::new(Driver::new(
