@@ -37,6 +37,7 @@ use tokio::{
 
 struct TestDriver {
     descriptor: SourceDescriptor,
+    response_info: TileInfo,
     tiles: Vec<Option<Bytes>>,
     error: Option<MaptileError>,
     reads: Arc<AtomicUsize>,
@@ -45,6 +46,7 @@ struct TestDriver {
 impl TestDriver {
     fn new(descriptor: SourceDescriptor, tiles: impl Into<Vec<Option<Bytes>>>) -> Self {
         Self {
+            response_info: descriptor.info,
             descriptor,
             tiles: tiles.into(),
             error: None,
@@ -74,7 +76,7 @@ impl TileDriver for TestDriver {
             .clone()
             .map(|data| TileResponse {
                 data,
-                info: self.descriptor.info,
+                info: self.response_info,
                 last_modified: None,
             }))
     }
@@ -538,6 +540,117 @@ async fn empty_is_present_no_tile_is_absent_and_transient_skip_is_partial() {
     assert_eq!(failures[0].source.as_ref(), "fail");
 }
 
+#[tokio::test]
+async fn composite_rejects_a_non_mvt_response_from_a_declared_mvt_leaf() {
+    let source = TestDriver {
+        response_info: TileInfo::new(TileFormat::Png, TileEncoding::Uncompressed),
+        ..TestDriver::new(strict_descriptor("roads", &["roads"]), [Some(Bytes::new())])
+    };
+    let stack = composition_stack(
+        &[Arc::new(source)],
+        &[decl(
+            "map",
+            &["roads"],
+            DuplicateLayer::Error,
+            MemberFailurePolicy::SkipTransient,
+        )],
+        CompositeLimits::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        stack_read(&stack, "map", 0).await,
+        Err(MaptileError::InvalidMetadata(_))
+    ));
+}
+
+#[tokio::test]
+async fn nested_partial_preserves_absent_and_empty_tiles_and_the_failing_leaf() {
+    for data in [None, Some(Bytes::new())] {
+        let sources = [
+            composition_source("roads", &["roads"], Ok(data.clone())),
+            composition_source("water", &["water"], Err(MaptileError::Deadline)),
+        ];
+        let stack = composition_stack(
+            &sources,
+            &[
+                decl(
+                    "inner",
+                    &["roads", "water"],
+                    DuplicateLayer::Error,
+                    MemberFailurePolicy::SkipTransient,
+                ),
+                decl(
+                    "outer",
+                    &["inner"],
+                    DuplicateLayer::Error,
+                    MemberFailurePolicy::FailFast,
+                ),
+            ],
+            CompositeLimits::default(),
+        )
+        .unwrap();
+        let TileOutcome::Partial { tile, failures } = stack_read(&stack, "outer", 0).await.unwrap()
+        else {
+            panic!("expected the inner partial outcome");
+        };
+        assert_eq!(tile.map(|tile| tile.data), data);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].source.as_ref(), "water");
+        assert!(matches!(failures[0].error, MaptileError::Deadline));
+    }
+}
+
+#[tokio::test]
+async fn parent_reserves_output_while_holding_both_child_and_leaf_bytes() {
+    let roads = tile("roads", 4096);
+    let water = tile("water", 4096);
+    let parks = tile("parks", 4096);
+    // Leaf decodes are serialized. With two sibling leaves, at most one holds
+    // both buffers, so only the parent's output reservation reaches this peak.
+    let required = 2 * (roads.len() + water.len() + parks.len());
+    let sources = [
+        composition_source("roads", &["roads"], Ok(Some(roads))),
+        composition_source("water", &["water"], Ok(Some(water))),
+        composition_source("parks", &["parks"], Ok(Some(parks))),
+    ];
+    let declarations = [
+        decl(
+            "inner",
+            &["roads"],
+            DuplicateLayer::Error,
+            MemberFailurePolicy::FailFast,
+        ),
+        decl(
+            "outer",
+            &["inner", "water", "parks"],
+            DuplicateLayer::Error,
+            MemberFailurePolicy::FailFast,
+        ),
+    ];
+    let limits = CompositeLimits {
+        max_work_bytes: required,
+        ..CompositeLimits::default()
+    };
+    let stack = composition_stack(&sources, &declarations, limits).unwrap();
+    let bytes = present_data(stack_read(&stack, "outer", 0).await.unwrap());
+    assert_eq!(
+        bytes,
+        tile_layers(&[("roads", 4096), ("water", 4096), ("parks", 4096)])
+    );
+
+    let tight = CompositeLimits {
+        max_work_bytes: required - 1,
+        ..limits
+    };
+    let stack = composition_stack(&sources, &declarations, tight).unwrap();
+    let err = stack_read(&stack, "outer", 0).await.unwrap_err();
+    assert!(
+        matches!(err, MaptileError::PayloadTooLarge { limit } if limit == tight.max_work_bytes),
+        "expected limit {}, got {err:?}",
+        tight.max_work_bytes
+    );
+}
+
 #[cfg(feature = "metrics")]
 #[tokio::test]
 async fn registry_conflicts_preserve_tile_reads() {
@@ -998,6 +1111,8 @@ async fn temporary_composite_aliases_share_cache_fills_and_export_cursors() {
 
 #[tokio::test]
 async fn discovery_commits_only_authoritative_changes_and_preserves_id_ownership() {
+    let traces = traces::Traces::default();
+    let _guard = traces.subscribe();
     let service = CatalogService::new(TileCache::new(1, None, None).unwrap());
     let catalog = service.catalog();
     let opens = AtomicUsize::new(0);
@@ -1027,6 +1142,7 @@ async fn discovery_commits_only_authoritative_changes_and_preserves_id_ownership
         .await
         .unwrap();
     let before = catalog.snapshot();
+    assert_eq!(traces.count(&["catalog.reconcile.cleanup_failed"], &[]), 0);
     let revision = before.describe("roads").unwrap().revision;
     for inventory in [
         Inventory::Partial(&[]),
@@ -1262,6 +1378,8 @@ async fn shutdown_drains_a_driver_whose_descriptor_was_in_progress() {
 
 #[tokio::test]
 async fn rejected_inventory_drains_unpublished_drivers_and_preserves_shared_ones() {
+    let traces = traces::Traces::default();
+    let _guard = traces.subscribe();
     let service = CatalogService::new(TileCache::new(1, None, None).unwrap());
     let catalog = service.catalog();
     let first = Arc::new(OpeningDriver::new("first"));
@@ -1299,14 +1417,17 @@ async fn rejected_inventory_drains_unpublished_drivers_and_preserves_shared_ones
     assert!(catalog.snapshot().describe("live").is_some());
     assert_eq!(live.stops.load(Ordering::SeqCst), 0);
     assert_eq!(live.drains.load(Ordering::SeqCst), 0);
+    assert_eq!(traces.count(&["catalog.reconcile.cleanup_failed"], &[]), 0);
 }
 
 #[tokio::test]
 async fn shutdown_retries_an_unpublished_driver_that_failed_to_drain() {
+    let traces = traces::Traces::default();
+    let _guard = traces.subscribe();
     let service = CatalogService::new(TileCache::new(1, None, None).unwrap());
     let driver = Arc::new(OpeningDriver {
         fail_first_drain: true,
-        ..OpeningDriver::new("wrong")
+        ..OpeningDriver::new("private-driver-id")
     });
     let result = service
         .catalog()
@@ -1319,6 +1440,18 @@ async fn shutdown_retries_an_unpublished_driver_that_failed_to_drain() {
         .await;
     assert!(matches!(result, Err(MaptileError::SourceUnavailable(_))));
     assert_eq!(driver.drains.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        traces.count(
+            &["catalog.reconcile.cleanup_failed"],
+            &[
+                ("primary_stage", "apply_inventory"),
+                ("primary_kind", "InvalidInput"),
+                ("cleanup_kind", "Unavailable"),
+            ],
+        ),
+        1
+    );
+    assert!(!format!("{traces:?}").contains("private-driver-id"));
     service
         .catalog()
         .shutdown(tokio::time::Instant::now() + std::time::Duration::from_secs(5))

@@ -114,6 +114,8 @@ impl SourceCatalog {
     ///
     /// Returns [`MaptileError::Config`] on conflicting IDs/namespaces, [`MaptileError::VersionChanged`]
     /// if another update committed ahead of `expected_generation`, or errors returned by `open`.
+    /// If cleanup also fails, its error takes precedence. The warning reports both error
+    /// categories without including the driver or dataset details.
     pub async fn reconcile<F, Fut>(
         &self,
         expected_generation: u64,
@@ -143,19 +145,31 @@ impl SourceCatalog {
                 ),
             )
             .await;
-        if result.is_ok() {
+        let Err(primary) = result else {
             build.opened.clear();
-        } else if let Some(cleanup) = build.discard() {
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            return result;
+        };
+        if let Some(cleanup) = build.discard() {
+            let drained = if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime
                     .spawn(cleanup)
                     .await
-                    .map_err(MaptileError::backend)??;
+                    .map_err(MaptileError::backend)
+                    .flatten()
             } else {
-                cleanup.await?;
-            }
+                cleanup.await
+            };
+            drained.inspect_err(|error| {
+                tracing::warn!(
+                    name: "catalog.reconcile.cleanup_failed",
+                    primary_stage = "apply_inventory",
+                    primary_kind = ?primary.kind(),
+                    cleanup_kind = ?error.kind(),
+                    "failed to clean up after a rejected inventory update"
+                );
+            })?;
         }
-        result
+        Err(primary)
     }
 
     async fn apply_inventory<F, Fut>(

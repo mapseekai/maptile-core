@@ -186,6 +186,17 @@ impl std::fmt::Debug for TileStack {
 }
 
 /// Builder for configuring ordered [`TileLayer`] middleware on a [`TileStack`].
+///
+/// Each call to [`layer`](Self::layer) returns the updated builder.
+/// Use [`build`](Self::build) to keep the configured stack.
+///
+/// ```
+/// # use maptile_core::prelude::*;
+/// # fn configure(engine: std::sync::Arc<CatalogService>, layer: impl TileLayer) -> TileStack {
+/// TileStack::builder(engine).layer(layer).build()
+/// # }
+/// ```
+#[must_use = "call build() to create the configured TileStack"]
 pub struct TileStackBuilder {
     engine: Arc<CatalogService>,
     layers: Vec<Box<dyn TileLayer>>,
@@ -202,12 +213,29 @@ impl std::fmt::Debug for TileStackBuilder {
 
 impl TileStackBuilder {
     /// Append a middleware layer executed after previously registered layers.
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// # use maptile_core::prelude::*;
+    /// # fn configure(engine: std::sync::Arc<CatalogService>, layer: impl TileLayer) {
+    /// TileStack::builder(engine).layer(layer);
+    /// # }
+    /// ```
     pub fn layer(mut self, layer: impl TileLayer) -> Self {
         self.layers.push(Box::new(layer));
         self
     }
 
     /// Finalize the [`TileStack`] handle.
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// # use maptile_core::prelude::*;
+    /// # fn configure(engine: std::sync::Arc<CatalogService>) {
+    /// TileStack::builder(engine).build();
+    /// # }
+    /// ```
+    #[must_use]
     pub fn build(self) -> TileStack {
         TileStack {
             engine: self.engine,
@@ -218,7 +246,6 @@ impl TileStackBuilder {
 
 impl TileStack {
     /// Start building a [`TileStack`] backed by `engine`.
-    #[must_use]
     pub fn builder(engine: Arc<CatalogService>) -> TileStackBuilder {
         TileStackBuilder {
             engine,
@@ -444,6 +471,7 @@ mod debug_tests {
         assert_debug::<TileService<'_>>();
         assert_debug::<TileStack>();
         assert_debug::<TileStackBuilder>();
+        assert_debug::<ExportSession<'_>>();
         assert_debug::<CatalogService>();
         assert_debug::<CoverageResponse>();
 

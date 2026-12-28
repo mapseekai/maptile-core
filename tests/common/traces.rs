@@ -24,13 +24,13 @@ impl Visit for Fields {
 }
 
 #[derive(Debug)]
-struct ClosedSpan {
+struct Trace {
     path: Vec<&'static str>,
     fields: Fields,
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Traces(Arc<Mutex<Vec<ClosedSpan>>>);
+pub struct Traces(Arc<Mutex<Vec<Trace>>>);
 
 impl Traces {
     pub fn subscribe(&self) -> tracing::subscriber::DefaultGuard {
@@ -49,10 +49,14 @@ impl Traces {
             .lock()
             .unwrap()
             .iter()
-            .filter(|span| {
-                span.path.ends_with(path)
+            .filter(|trace| {
+                trace.path.ends_with(path)
                     && fields.iter().all(|(key, value)| {
-                        span.fields.0.get(key).is_some_and(|actual| actual == value)
+                        trace
+                            .fields
+                            .0
+                            .get(key)
+                            .is_some_and(|actual| actual == value)
                     })
             })
             .count()
@@ -60,6 +64,15 @@ impl Traces {
 }
 
 impl Layer<Registry> for Traces {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, Registry>) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(Trace {
+            path: vec![event.metadata().name()],
+            fields,
+        });
+    }
+
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, Registry>) {
         let mut fields = Fields::default();
         attrs.record(&mut fields);
@@ -79,6 +92,6 @@ impl Layer<Registry> for Traces {
             .map(|ancestor| ancestor.name())
             .collect();
         let fields = span.extensions_mut().remove::<Fields>().unwrap();
-        self.0.lock().unwrap().push(ClosedSpan { path, fields });
+        self.0.lock().unwrap().push(Trace { path, fields });
     }
 }

@@ -177,7 +177,7 @@ impl CompiledComposite {
                             failures,
                         }
                     },
-                    work: reservations,
+                    work: None,
                 });
             }
             let total = raw
@@ -221,14 +221,14 @@ impl CompiledComposite {
                         failures,
                     }
                 },
-                work: vec![output_work],
+                work: Some(output_work),
             })
         })
     }
 }
 struct Held {
     outcome: TileOutcome,
-    work: Vec<Work>,
+    work: Option<Work>,
 }
 
 async fn read_leaf(
@@ -241,20 +241,11 @@ async fn read_leaf(
         .acquire_owned()
         .await
         .map_err(MaptileError::backend)?;
-    let outcome = slot.read(coord, query).await?;
-    let tile = match outcome {
-        TileOutcome::Present(tile) => tile,
-        TileOutcome::NoTile => {
-            return Ok(Held {
-                outcome: TileOutcome::NoTile,
-                work: Vec::new(),
-            });
-        }
-        TileOutcome::Partial { .. } => {
-            return Err(MaptileError::InvalidMetadata(
-                "leaf returned a partial composite result".into(),
-            ));
-        }
+    let Some(tile) = slot.read(coord, query).await? else {
+        return Ok(Held {
+            outcome: TileOutcome::NoTile,
+            work: None,
+        });
     };
     if tile.info.format != TileFormat::Mvt {
         return Err(MaptileError::InvalidMetadata(
@@ -339,7 +330,7 @@ fn decode_member(
     }
     Ok(Held {
         outcome: TileOutcome::Present(tile),
-        work: vec![raw_work],
+        work: Some(raw_work),
     })
 }
 

@@ -67,7 +67,10 @@ impl CatalogEntry {
         limits: CompositeLimits,
     ) -> MaptileResult<TileOutcome> {
         match self {
-            Self::Source(s) => s.read(coord, query).await,
+            Self::Source(s) => s
+                .read(coord, query)
+                .await
+                .map(|tile| tile.map_or(TileOutcome::NoTile, TileOutcome::Present)),
             Self::Composite(c) => c.read(coord, query, limits).await,
         }
     }
