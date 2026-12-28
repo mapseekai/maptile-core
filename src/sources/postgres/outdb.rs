@@ -291,6 +291,7 @@ impl PostgresOutDbRasterSource {
         crate::transport::run_blocking(move || {
             let tile_bounds = [min_x, min_y, max_x, max_y];
             let tile_size = tile_style.tilesize();
+            let mut prepared = None;
             let mut composite: Option<RgbaImage> = None;
 
             for dataset in &entries {
@@ -308,9 +309,12 @@ impl PostgresOutDbRasterSource {
                     &base_style,
                 )?;
 
-                // Tile bounds == source bounds here, so the edge-mask
-                // fast-path triggers (no per-pixel work).
-                let rendered = pipeline::render(&warped, tile_size, &base_style, tile_bounds)?;
+                // Prepare after the first warp so reprojection errors keep precedence.
+                let style = match &prepared {
+                    Some(style) => style,
+                    None => prepared.insert(pipeline::prepare(&base_style)?),
+                };
+                let rendered = pipeline::render(&warped, tile_size, style, tile_bounds)?;
                 drop(dataset_guard);
 
                 if entries.len() == 1 {
@@ -471,6 +475,41 @@ impl TileSource for PostgresOutDbRasterSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn first_warp_error_precedes_unsupported_mosaic_style() {
+        let document = raster_style::Style::from_value(serde_json::json!({
+            "version": "3.0",
+            "renderer": {"type": "gray", "bidx": [1]},
+            "extensions": [raster_style::MOSAIC_SCHEMA_URL],
+            "raster:mosaic": {"pixel_selection": "first", "stage": "after_channels"}
+        }))
+        .unwrap();
+        let style = EffectiveStyle::from_raster_style(document).unwrap();
+        let tile_style = to_tile_style(&style).unwrap();
+        assert!(matches!(
+            pipeline::prepare(&style),
+            Err(MaptileError::InvalidStyle(_))
+        ));
+
+        // A bandless source fails before the renderer can consume the style.
+        let dataset = DriverManager::get_driver_by_name("MEM")
+            .unwrap()
+            .create_with_band_type::<u8, _>("", 1, 1, 0)
+            .unwrap();
+        let error = PostgresOutDbRasterSource::render_tile_blocking(
+            vec![Arc::new(tokio::sync::Mutex::new(dataset))],
+            0.,
+            0.,
+            1.,
+            1.,
+            tile_style,
+            style,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), crate::error::ErrorKind::Backend);
+    }
 
     #[test]
     fn warp_preserves_the_gdal_error() {
