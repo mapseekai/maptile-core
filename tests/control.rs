@@ -998,6 +998,8 @@ async fn temporary_composite_aliases_share_cache_fills_and_export_cursors() {
 
 #[tokio::test]
 async fn discovery_commits_only_authoritative_changes_and_preserves_id_ownership() {
+    let traces = traces::Traces::default();
+    let _guard = traces.subscribe();
     let service = CatalogService::new(TileCache::new(1, None, None).unwrap());
     let catalog = service.catalog();
     let opens = AtomicUsize::new(0);
@@ -1027,6 +1029,7 @@ async fn discovery_commits_only_authoritative_changes_and_preserves_id_ownership
         .await
         .unwrap();
     let before = catalog.snapshot();
+    assert_eq!(traces.count(&["catalog.reconcile.cleanup_failed"], &[]), 0);
     let revision = before.describe("roads").unwrap().revision;
     for inventory in [
         Inventory::Partial(&[]),
@@ -1262,6 +1265,8 @@ async fn shutdown_drains_a_driver_whose_descriptor_was_in_progress() {
 
 #[tokio::test]
 async fn rejected_inventory_drains_unpublished_drivers_and_preserves_shared_ones() {
+    let traces = traces::Traces::default();
+    let _guard = traces.subscribe();
     let service = CatalogService::new(TileCache::new(1, None, None).unwrap());
     let catalog = service.catalog();
     let first = Arc::new(OpeningDriver::new("first"));
@@ -1299,14 +1304,17 @@ async fn rejected_inventory_drains_unpublished_drivers_and_preserves_shared_ones
     assert!(catalog.snapshot().describe("live").is_some());
     assert_eq!(live.stops.load(Ordering::SeqCst), 0);
     assert_eq!(live.drains.load(Ordering::SeqCst), 0);
+    assert_eq!(traces.count(&["catalog.reconcile.cleanup_failed"], &[]), 0);
 }
 
 #[tokio::test]
 async fn shutdown_retries_an_unpublished_driver_that_failed_to_drain() {
+    let traces = traces::Traces::default();
+    let _guard = traces.subscribe();
     let service = CatalogService::new(TileCache::new(1, None, None).unwrap());
     let driver = Arc::new(OpeningDriver {
         fail_first_drain: true,
-        ..OpeningDriver::new("wrong")
+        ..OpeningDriver::new("private-driver-id")
     });
     let result = service
         .catalog()
@@ -1319,6 +1327,18 @@ async fn shutdown_retries_an_unpublished_driver_that_failed_to_drain() {
         .await;
     assert!(matches!(result, Err(MaptileError::SourceUnavailable(_))));
     assert_eq!(driver.drains.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        traces.count(
+            &["catalog.reconcile.cleanup_failed"],
+            &[
+                ("primary_stage", "apply_inventory"),
+                ("primary_kind", "InvalidInput"),
+                ("cleanup_kind", "Unavailable"),
+            ],
+        ),
+        1
+    );
+    assert!(!format!("{traces:?}").contains("private-driver-id"));
     service
         .catalog()
         .shutdown(tokio::time::Instant::now() + std::time::Duration::from_secs(5))
