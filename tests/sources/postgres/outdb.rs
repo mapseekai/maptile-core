@@ -188,24 +188,16 @@ async fn quoted_schema_and_function_render_real_raster() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        [&tile, &mosaic].map(|tile| {
-            let format = image::guess_format(&tile.data).unwrap();
-            let image = image::load_from_memory(&tile.data).unwrap().to_rgba8();
-            (
-                format,
-                tile.info.format,
-                image.dimensions(),
-                image.get_pixel(32, 32).0,
-            )
-        }),
-        [(
-            image::ImageFormat::Png,
-            TileFormat::Png,
-            (64, 64),
-            [50, 100, 150, 255]
-        ); 2]
-    );
+    for result in [&tile, &mosaic] {
+        assert_eq!(
+            image::guess_format(&result.data).unwrap(),
+            image::ImageFormat::Png
+        );
+        assert_eq!(result.info.format, TileFormat::Png);
+        let image = image::load_from_memory(&result.data).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (64, 64));
+        assert!(image.pixels().all(|pixel| pixel.0 == [50, 100, 150, 255]));
+    }
     let batch = source
         .read_tile_batch(&[coord], Some(&query))
         .await

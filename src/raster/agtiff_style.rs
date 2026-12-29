@@ -40,8 +40,7 @@ pub(crate) fn to_mosaic_tile_style(
     {
         mosaic.remove("rank_channel");
     }
-    let document = raster_style::Style::from_value(value)
-        .map_err(|error| MaptileError::InvalidStyle(error.to_string()))?;
+    let document = raster_style::Style::from_value(value)?;
     TileStyle::from_raster_style(&document)
         .map_err(|error| MaptileError::InvalidStyle(error.to_string()))
 }
@@ -69,5 +68,27 @@ pub(crate) fn render_error(error: async_geotiff::error::AgError) -> MaptileError
         AgError::Cancelled => MaptileError::Cancelled,
         AgError::UnsupportedPixel(message) => MaptileError::Unsupported(message),
         _ => MaptileError::backend(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::MosaicPixelSelection;
+
+    #[test]
+    fn mosaic_schema_error_does_not_invent_a_field_location() {
+        let document = raster_style::Style::from_value(serde_json::json!({
+            "version": "3.0",
+            "renderer": {"type": "categorized", "bidx": [1], "color_mapping": {"mode": "source"}}
+        }))
+        .unwrap();
+        let style = EffectiveStyle::from_raster_style(document).unwrap();
+        let error = to_mosaic_tile_style(&style, MosaicPixelSelection::Mean).unwrap_err();
+        assert!(
+            matches!(&error, MaptileError::InvalidStyle(message)
+                if message == "E_SCHEMA: Raster style does not match the composed schema"),
+            "{error:?}"
+        );
     }
 }

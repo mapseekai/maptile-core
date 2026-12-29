@@ -4,6 +4,7 @@ use async_geotiff::{
     bounds::{Bbox, GeoTransform},
     crs::Crs,
     pixel::{ImageData, PixelData},
+    render::CompiledTileStyle,
 };
 use gdal::Dataset;
 use ndarray::{Array2, Array3};
@@ -12,15 +13,15 @@ use super::EffectiveStyle;
 use crate::{
     error::{MaptileError, MaptileResult},
     raster::agtiff_style::{render_error, rendered_tile_info},
-    sources::TileResponse,
+    sources::{TileInfo, TileResponse},
 };
 
-pub fn render(
-    dataset: &Dataset,
-    tile_size: u32,
-    style: &EffectiveStyle,
-    bounds_3857: [f64; 4],
-) -> MaptileResult<TileResponse> {
+pub(crate) struct PreparedStyle {
+    compiled: CompiledTileStyle,
+    info: TileInfo,
+}
+
+pub(crate) fn prepare(style: &EffectiveStyle) -> MaptileResult<PreparedStyle> {
     // The GDAL warp has already consumed source NoData into NaN. Reapplying a
     // numeric sentinel after interpolation could discard a valid interpolated value.
     let mut document = style.raster_style().as_value().clone();
@@ -42,6 +43,18 @@ pub fn render(
             "mosaic styles require the async-geotiff mosaic source".into(),
         ));
     }
+    Ok(PreparedStyle {
+        compiled,
+        info: rendered_tile_info(&tile_style),
+    })
+}
+
+pub(crate) fn render(
+    dataset: &Dataset,
+    tile_size: u32,
+    style: &PreparedStyle,
+    bounds_3857: [f64; 4],
+) -> MaptileResult<TileResponse> {
     let size = tile_size as usize;
     let mut pixels = Array3::zeros((dataset.raster_count(), size, size));
     for i in 1..=dataset.raster_count() {
@@ -83,10 +96,10 @@ pub fn render(
         crs: Crs::epsg(3857),
         transform: GeoTransform::from_gdal(&transform),
     };
-    let data = async_geotiff::render::render(&image, &compiled).map_err(render_error)?;
+    let data = async_geotiff::render::render(&image, &style.compiled).map_err(render_error)?;
     Ok(TileResponse {
         data,
-        info: rendered_tile_info(&tile_style),
+        info: style.info,
         last_modified: None,
     })
 }
@@ -222,7 +235,8 @@ mod tests {
             .set_geo_transform(&dataset.geo_transform().unwrap())
             .unwrap();
         reproject(&dataset, &warped, &style).unwrap();
-        let rendered = render(&warped, 64, &style, [0., -64., 64., 0.]).unwrap();
+        let prepared = prepare(&style).unwrap();
+        let rendered = render(&warped, 64, &prepared, [0., -64., 64., 0.]).unwrap();
         assert_eq!(&rendered.data[8..12], b"WEBP");
         assert_eq!(rendered.info.format, crate::sources::TileFormat::Webp);
         let pixels = image::load_from_memory(&rendered.data).unwrap().to_rgba8();

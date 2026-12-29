@@ -203,11 +203,20 @@ fn normalize_public_tilejson(
     format: TileFormat,
 ) -> MaptileResult<tilejson::TileJSON> {
     let mut normalized = tilejson.clone();
+    normalized.tiles.clear();
+    normalized.scheme = Some("xyz".into());
     normalized.other.clear();
     if family == TileFamily::Raster {
         if let Some(size) = declared_tile_size(tilejson)? {
             normalized.other.insert("tile_size".into(), size.into());
         }
+        let format = match format {
+            TileFormat::Png => "png",
+            TileFormat::Jpeg => "jpeg",
+            TileFormat::Webp => "webp",
+            _ => unreachable!("family was derived from the same format"),
+        };
+        normalized.other.insert("format".into(), format.into());
     } else if format == TileFormat::Mlt {
         normalized.other.insert("encoding".into(), "mlt".into());
     }
@@ -216,27 +225,7 @@ fn normalize_public_tilejson(
             layer.other.clear();
         }
     }
-    let mut value = serde_json::to_value(normalized)?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| MaptileError::InvalidMetadata("TileJSON must be an object".into()))?;
-    object.insert("tiles".into(), serde_json::Value::Array(Vec::new()));
-    object.insert("scheme".into(), serde_json::Value::String("xyz".into()));
-    match family {
-        TileFamily::Vector => {
-            object.remove("format");
-        }
-        TileFamily::Raster => {
-            let format = match format {
-                TileFormat::Png => "png",
-                TileFormat::Jpeg => "jpeg",
-                TileFormat::Webp => "webp",
-                _ => unreachable!("family was derived from the same format"),
-            };
-            object.insert("format".into(), serde_json::Value::String(format.into()));
-        }
-    }
-    serde_json::from_value(value).map_err(MaptileError::from)
+    Ok(normalized)
 }
 
 #[cfg(test)]

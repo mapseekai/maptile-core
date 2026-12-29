@@ -21,6 +21,49 @@ fn filter_error_converts_via_from() {
 }
 
 #[test]
+fn raster_style_error_displays_only_known_field_locations() {
+    let convert = |path: &str| {
+        MaptileError::from(raster_style::Error {
+            code: "invalid",
+            message: "Invalid renderer".into(),
+            path: path.into(),
+        })
+    };
+    assert!(matches!(
+        convert("renderer.bidx"),
+        MaptileError::InvalidStyle(message) if message == "invalid: Invalid renderer (renderer.bidx)"
+    ));
+    for path in [
+        "",
+        "private_field",
+        "https://example.invalid/style?token=private",
+        "renderer.bidx\nprivate",
+    ] {
+        assert!(matches!(
+            convert(path),
+            MaptileError::InvalidStyle(message) if message == "invalid: Invalid renderer"
+        ));
+    }
+}
+
+#[test]
+fn raster_style_semantic_error_includes_the_invalid_range_field() {
+    let error = raster_style::Style::from_value(serde_json::json!({
+        "version": "3.0", "renderer": {"type": "gray", "bidx": [1]},
+        "stretch": {"method": "linear", "rescale": [[10, 0]]}
+    }))
+    .unwrap_err();
+    assert_eq!(error.path, "rescale");
+    let expected = format!("{error} (rescale)");
+    let converted = MaptileError::from(error);
+    assert_eq!(
+        converted.kind(),
+        maptile_core::error::ErrorKind::InvalidInput
+    );
+    assert!(matches!(converted, MaptileError::InvalidStyle(message) if message == expected));
+}
+
+#[test]
 fn io_error_converts_via_from() {
     let io = std::io::Error::new(std::io::ErrorKind::NotFound, "x");
     let e: MaptileError = io.into();

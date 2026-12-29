@@ -392,6 +392,32 @@ mod archive_inspection {
     }
 
     #[test]
+    fn archive_normalization_keeps_only_format_specific_extensions() {
+        for (format, extensions) in [
+            (TileFormat::Mlt, json!({"encoding": "mlt"})),
+            (TileFormat::Png, json!({"format": "png", "tile_size": 512})),
+        ] {
+            let mut input = metadata(format == TileFormat::Mlt);
+            input.other.insert("tileSize".into(), "512".into());
+            input.other.insert("encoding".into(), "private".into());
+            let original = input.clone();
+            let info = TileInfo {
+                format,
+                encoding: TileEncoding::Uncompressed,
+            };
+            let inspect = |metadata| {
+                inspect_archive(ArchiveSourceType::Pmtiles, metadata, info)
+                    .unwrap()
+                    .tilejson
+            };
+            let normalized = inspect(&input);
+            assert_eq!(serde_json::to_value(&normalized.other).unwrap(), extensions);
+            assert_eq!(inspect(&normalized), normalized);
+            assert_eq!(input, original);
+        }
+    }
+
+    #[test]
     fn archive_normalization_keeps_required_metadata_validation() {
         let input = metadata(true);
         let info = TileInfo {
@@ -404,6 +430,12 @@ mod archive_inspection {
         let mut missing_center = input.clone();
         missing_center.center = None;
         assert!(inspect_archive(ArchiveSourceType::Mbtiles, &missing_center, info).is_ok());
+        let mut invalid_center = input.clone();
+        invalid_center.center.as_mut().unwrap().longitude = f64::NAN;
+        assert!(inspect_archive(ArchiveSourceType::Mbtiles, &invalid_center, info).is_err());
+        let mut invalid_bounds = input.clone();
+        invalid_bounds.bounds.as_mut().unwrap().right = f64::INFINITY;
+        assert!(inspect_archive(ArchiveSourceType::Pmtiles, &invalid_bounds, info).is_err());
         let mut invalid_zooms = input.clone();
         invalid_zooms.minzoom = Some(20);
         assert!(inspect_archive(ArchiveSourceType::Pmtiles, &invalid_zooms, info).is_err());
