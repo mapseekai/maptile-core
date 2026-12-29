@@ -2,6 +2,14 @@
 
 记录各版本的主要变更与破坏性迁移说明。现行 API 与 feature 组合见 [README](../README.md)。
 
+## 0.7.1 — 2026-12-29
+
+- 新增 `try_tile_index` 和 `try_bbox_to_xyz`。缩放级别超过 30 时返回 `MaptileError::Config`。原函数保留 z=31 的结果，z≥32 时在调试和发布构建中都会 panic。处理外部请求时建议使用[带校验的入口](getting-started.md#从经纬度计算瓦片坐标)。
+- 本地快照检查和矢量文件导入保留底层 I/O 错误，调用方可以区分文件变更、权限不足和超时。PostGIS OutDB 也保留数据库和重投影错误的来源。
+- OutDB 渲染同一瓦片的多个资产时只准备一次样式。Raster Style 的错误消息会标明已知字段位置，保留原有错误分类。
+- 简化组合瓦片读取和归档 TileJSON 规范化，保留部分成功结果及原有元数据格式。补充 [HTTP PMTiles 对强 ETag 和范围请求的要求](sources.md#pmtiles)。
+- `ExportSession` 的调试输出只显示目录代次。丢弃 `TileStackBuilder` 或 `build()` 的返回值时，编译器会发出警告。
+
 ## 0.7.0 — 2026-12-25
 
 - `render` 升至 `mln-rs 0.0.28`。自定义资源提供器需改用 `ResourceResponse::ok`、`no_content` 或 `error` 构造响应，通过 `Resource.prior` 读取旧缓存信息。见[迁移说明](development.md#原生渲染构建)。

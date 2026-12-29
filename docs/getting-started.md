@@ -46,7 +46,7 @@ sample 0/0/0: 14 bytes (Mvt, Uncompressed)
 
 ```toml
 [dependencies]
-maptile-core = { version = "0.7", features = ["pmtiles"] }
+maptile-core = { version = "0.7.1", features = ["pmtiles"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -58,7 +58,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 ### 从经纬度计算瓦片坐标
 
-使用当前仓库源码时，若缩放级别来自请求，可用 `try_tile_index` 计算单点所在瓦片，或用 `try_bbox_to_xyz` 计算覆盖范围。两者只检查缩放级别，超过 `MAX_TILE_ZOOM`（30）时返回 `MaptileError::Config`。
+从 0.7.1 起，若缩放级别来自请求，可用 `try_tile_index` 计算单点所在瓦片，或用 `try_bbox_to_xyz` 计算覆盖范围。两者只检查缩放级别，超过 `MAX_TILE_ZOOM`（30）时返回 `MaptileError::Config`。
 
 ```rust
 use maptile_core::prelude::{MaptileResult, try_bbox_to_xyz, try_tile_index};
