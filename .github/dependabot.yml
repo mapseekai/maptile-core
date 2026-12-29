@@ -1,0 +1,31 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    versioning-strategy: increase-if-necessary
+    groups:
+      # Keep the Arrow types shared by the archive and its tests aligned.
+      arrow-parquet:
+        patterns: ["arrow-array", "arrow-schema", "parquet"]
+      # Opt in only stable 1.x+ crates; even a 0.x minor can break callers.
+      routine-rust:
+        patterns: ["bytes", "indexmap", "regex", "serde", "serde_json", "thiserror", "tokio", "uuid"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: tuesday
+    open-pull-requests-limit: 1
+
+  # Review CI toolchain inputs, MSRV and docs before merging a channel bump.
+  - package-ecosystem: rust-toolchain
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
